@@ -111,7 +111,7 @@ jobs:
           - runner: ubuntu-22.04
             ws: gtk3
             mode: embedded
-            pkgs: libgtk-3-0 xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
+            pkgs: libgtk-3-0 libharfbuzz-gobject0 xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
             env_vars: "GDK_BACKEND=x11"
           - runner: ubuntu-22.04
             ws: gtk2
@@ -149,9 +149,9 @@ jobs:
       - name: Run lab_bundle_smoke & lazcpp_lab under Xvfb
         run: |
           CYCLES="${{ inputs.cycles || '20' }}"
-          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24" \
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
             ./build/lab_bundle_smoke --inspect out/bundle_smoke.png
-          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24" \
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
             ./build/lazcpp_lab --cycles "$CYCLES" --artifacts out --report-json out/report.json --junit out/junit.xml
 
       - name: Upload artifacts & forensics
@@ -164,7 +164,7 @@ jobs:
 
   macos:
     name: macOS (arm64 / Cocoa .app bundle)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
