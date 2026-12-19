@@ -191,9 +191,55 @@ LAB_TEST("abi/multithread_async_alivetoken_and_exception_storm", ctx) {
 }
 
 LAB_TEST("abi/worker_thread_run_on_ui", ctx) {
-    // Known lazcpp v1.1.0 deadlock:
-    // laz_run_on_ui calls FPC TThread.Synchronize from a foreign C++ std::thread (and
-    // laz_app_process_messages does not call CheckSynchronize), which deadlocks on Win32 & Linux.
-    // Remove this XFAIL once lazcpp rewrites laz_run_on_ui onto QueueAsyncCall + condvar/event.
-    ctx.xfail("Known lazcpp v1.1.0 deadlock: laz_run_on_ui deadlocks from foreign C++ std::thread");
+    // Verify synchronous laz::Runtime::runOnUI from foreign C++ std::threads
+    // (fixed in lazcpp v1.2.0 via QueueAsyncCall + TEventObject + CheckSynchronize(0)).
+    auto form = laz::Form::createStandalone();
+    form->name("WorkerSyncForm").caption("Initial").setStr("Position", "poDesigned").bounds(40, 40, 260, 120);
+    auto lbl = form->add<laz::Label>("0").bounds(10, 10, 200, 24);
+
+    std::atomic<int> sum{0};
+    std::atomic<int> exCaught{0};
+    std::atomic<int> wrongThread{0};
+    std::atomic<int> workersDone{0};
+
+    std::vector<std::thread> workers;
+    constexpr int kWorkers = 2;
+    constexpr int kIters = 10;
+    for (int w = 0; w < kWorkers; ++w) {
+        workers.emplace_back([&, w]() {
+            for (int i = 1; i <= kIters; ++i) {
+                int v = laz::Runtime::runOnUI([&, w, i]() -> int {
+                    if (!laz::Runtime::isUIThread()) wrongThread.fetch_add(1);
+                    lbl.caption("w" + std::to_string(w) + ":" + std::to_string(i));
+                    return (w + 1) * 100 + i;
+                });
+                sum.fetch_add(v);
+            }
+            try {
+                laz::Runtime::runOnUI([]() -> int {
+                    throw std::runtime_error("worker_run_on_ui_err");
+                });
+            } catch (const std::runtime_error &e) {
+                if (std::string(e.what()) == "worker_run_on_ui_err") {
+                    exCaught.fetch_add(1);
+                }
+            }
+            workersDone.fetch_add(1, std::memory_order_release);
+        });
+    }
+
+    bool finished = lab::LabDriver::waitUntil([&]() {
+        return workersDone.load(std::memory_order_acquire) == kWorkers;
+    }, 8000, 1);
+    for (auto &th : workers) th.join();
+
+    // w=0: 10*100 + 55 = 1055; w=1: 10*200 + 55 = 2055 => 3110
+    ctx.noteMetric("sum=" + std::to_string(sum.load()) +
+                   " exCaught=" + std::to_string(exCaught.load()) +
+                   " wrongThread=" + std::to_string(wrongThread.load()));
+
+    LAB_CHECK(ctx, finished, "worker-thread runOnUI deadlocked / timed out");
+    LAB_CHECK(ctx, sum.load() == 3110, "worker-thread runOnUI return value mismatch: " + std::to_string(sum.load()));
+    LAB_CHECK(ctx, exCaught.load() == kWorkers, "worker-thread runOnUI exception propagation failed");
+    LAB_CHECK(ctx, wrongThread.load() == 0, "runOnUI callback executed off UI thread");
 }

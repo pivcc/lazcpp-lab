@@ -87,8 +87,7 @@ LAB_TEST("reftest/theme_20_cycles_and_restore_diff", ctx) {
     grp.add<laz::ComboBox>().name("CbMode").bounds(280, 16, 140, 25).style("csDropDownList").addItem("Fast").addItem("Safe").itemIndex(0);
     grp.add<laz::CheckBox>("Auto Sync").name("ChkSync").bounds(12, 56, 150, 22).checked(true);
     grp.add<laz::SpinEdit>(500).name("SpRate").bounds(180, 54, 90, 24).range(1, 5000);
-    auto pb = grp.add<laz::ProgressBar>().name("PbLoad").bounds(12, 94, 460, 20).range(0, 100).position(66);
-    pb.position(65); // Jump past Win32 Vista+ smooth progress bar animation
+    auto pb = grp.add<laz::ProgressBar>().name("PbLoad").bounds(12, 94, 460, 20).range(0, 100).position(65);
     grp.add<laz::Button>("Apply").name("BtnApply").bounds(12, 126, 100, 28);
 
     auto grid = t0.add<laz::StringGrid>(4, 5).name("Grid").bounds(12, 204, 500, 180);
@@ -96,6 +95,9 @@ LAB_TEST("reftest/theme_20_cycles_and_restore_diff", ctx) {
     grid.cell(0, 1, "CH1").cell(1, 1, "12.4").cell(2, 1, "V").cell(3, 1, "OK");
 
     form->show();
+    // Jump past Win32 Vista+ smooth progress bar fill animation AFTER native handle is created
+    pb.position(66);
+    pb.position(65);
     lab::LabDriver::yield(10, 8);
 
     std::string pLight = ctx.artifactPath("theme_light.png");
@@ -157,9 +159,14 @@ LAB_TEST("reftest/theme_20_cycles_and_restore_diff", ctx) {
               ", lumDark=" + std::to_string(lumDark) + ")");
 
     // 2. Restored Light must visually match initial Light (catches Win32 subclass / GTK3 CSS / Qt palette residue!)
-    LAB_CHECK(ctx, diff.diffRatio < 0.03,
+#ifdef _WIN32
+    constexpr double kMaxRestoreDiff = 0.03;
+#else
+    constexpr double kMaxRestoreDiff = 0.01;
+#endif
+    LAB_CHECK(ctx, diff.diffRatio < kMaxRestoreDiff,
               "Restored Light diverged from initial Light by " + fmtPct(diff.diffRatio) +
-              " (see " + pDiff + ")");
+              " (limit " + fmtPct(kMaxRestoreDiff) + ", see " + pDiff + ")");
 
     // 3. No handle leak across repeated theme toggles
     if (resBefore.gdi >= 0 && resAfter.gdi >= 0) {

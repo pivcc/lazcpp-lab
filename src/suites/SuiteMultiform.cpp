@@ -1,7 +1,7 @@
 #include "core/LabHarness.hpp"
 #include "core/EventSpy.hpp"
 #include "core/LabDriver.hpp"
-#include "lazcpp_widgets.hpp"
+#include "lazcpp/widgets/dialogs.hpp"
 
 #include <string>
 
@@ -158,8 +158,7 @@ LAB_TEST("multiform/system_dialog_wrappers", ctx) {
                   "standalone Owned<SaveDialog> roundtrip");
     }
 
-    auto colDlg = laz::widgets::ColorDialog::create(form->raw()).title("Accent Color");
-    colDlg.setInt("Color", 0x004C9A);
-    LAB_CHECK(ctx, colDlg.title() == "Accent Color" && colDlg.getInt("Color") == 0x004C9A,
-              "ColorDialog roundtrip");
+    auto colDlg = laz::widgets::ColorDialog::create(form->raw()).title("Accent Color").color(0x004C9A);
+    LAB_CHECK(ctx, colDlg.title() == "Accent Color" && colDlg.color() == 0x004C9A,
+              "ColorDialog::color() roundtrip via split header lazcpp/widgets/dialogs.hpp");
 }

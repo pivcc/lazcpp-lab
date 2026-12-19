@@ -8,7 +8,7 @@ on:
     inputs:
       lazcpp_tag:
         description: "lazcpp GitHub Release tag to test against"
-        default: "v1.1.0"
+        default: "v1.2.0"
         required: false
       cycles:
         description: "Soak / theme toggle cycle count"
@@ -46,7 +46,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = "${{ inputs.lazcpp_tag || 'v1.1.0' }}"
+          $tag = "${{ inputs.lazcpp_tag || 'v1.2.0' }}"
           $url = "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip"
           Invoke-WebRequest -Uri $url -OutFile sdk.zip
           Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
@@ -128,7 +128,7 @@ jobs:
 
       - name: Download lazcpp SDK
         run: |
-          TAG="${{ inputs.lazcpp_tag || 'v1.1.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.2.0' }}"
           mkdir -p sdk
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-${{ matrix.ws }}.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -170,7 +170,7 @@ jobs:
 
       - name: Download lazcpp SDK
         run: |
-          TAG="${{ inputs.lazcpp_tag || 'v1.1.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.2.0' }}"
           mkdir -p sdk
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-macos-arm64-cocoa.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
