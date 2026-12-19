@@ -237,7 +237,7 @@ jobs:
       - name: Install runtime, XTest & screenshot deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake ${{ matrix.pkgs }}
+          sudo apt-get install -y ninja-build cmake gdb ${{ matrix.pkgs }}
 
       - name: Download lazcpp SDK
         run: |
@@ -490,7 +490,7 @@ jobs:
       - name: Install deps (Weston Wayland + Xvfb + ASan runtime)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake ${{ matrix.pkgs }}
+          sudo apt-get install -y ninja-build cmake gdb ${{ matrix.pkgs }}
 
       - name: Download lazcpp SDK
         run: |
@@ -516,7 +516,12 @@ jobs:
           env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
             ./build/lab_exhaustive_rtti --rounds 10
           env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
-            ./build/lab_chaos_fuzz --seed 42 --steps 5000 --fuzz-iters 2000 --wal out/chaos_replay.log
+            ./build/lab_chaos_fuzz --seed 42 --steps 5000 --fuzz-iters 2000 --wal out/chaos_replay.log || {
+              echo "--- gdb backtrace (lab_chaos_fuzz) ---" >&2
+              env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
+                gdb -batch -ex run -ex "bt 30" --args ./build/lab_chaos_fuzz --seed 42 --steps 5000 --fuzz-iters 2000 >&2 || true
+              exit 1
+            }
           env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
             ./build/lab_scale_soak --soak-rounds 500
 
@@ -572,6 +577,9 @@ jobs:
           fi
           env -u DISPLAY WAYLAND_DISPLAY=wayland-1 ${{ matrix.wayland_env }} \
             ./build/lazcpp_lab --filter "contracts/*,lifecycle/*,abi/*,lfm/*" || {
+              echo "--- gdb backtrace (wayland) ---" >&2
+              env -u DISPLAY WAYLAND_DISPLAY=wayland-1 ${{ matrix.wayland_env }} \
+                gdb -batch -ex run -ex "bt 30" --args ./build/lazcpp_lab --filter "abi/runtime_140_c_api_pos_and_neg_matrix" >&2 || true
               echo "--- weston.log ---" >&2
               cat /tmp/weston.log >&2 || true
               exit 1
