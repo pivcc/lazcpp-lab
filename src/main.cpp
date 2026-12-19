@@ -1,4 +1,5 @@
 #include "core/LabHarness.hpp"
+#include "core/AbiCoverage.hpp"
 
 #include <chrono>
 #include <cstdlib>
@@ -137,6 +138,7 @@ int main(int argc, char **argv) {
         if (!cfg.junitXmlPath.empty()) {
             lab::writeJunitReport(cfg.junitXmlPath, results);
         }
+        lab::cov::Registry::instance().flushToEnvDir("lazcpp_lab");
 
         std::cout << "=== Summary: " << passed << " passed, " << failed
                   << " failed, " << xfailed << " xfail (total " << results.size() << ") ===\n";

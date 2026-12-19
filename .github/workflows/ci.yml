@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 19 * * *" # Daily 03:00 CST deep/nightly torture run
   workflow_dispatch:
     inputs:
       lazcpp_tag:
@@ -14,8 +16,17 @@ on:
         description: "Soak / theme toggle cycle count"
         default: "20"
         required: false
+      profile:
+        description: "Execution profile: standard or deep (Suites 14-16 + HiDPI + Wayland + ASan)"
+        type: choice
+        options: [standard, deep]
+        default: standard
+        required: false
 
 jobs:
+  # ==========================================================================
+  # Standard Matrix: Windows MSVC (x64 import/embedded/dynamic + x86 import)
+  # ==========================================================================
   windows:
     name: Windows (${{ matrix.arch }} / ${{ matrix.mode }})
     runs-on: windows-latest
@@ -69,20 +80,31 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if (Test-Path build\Release\lazcpp.dll) { throw "Unexpected lazcpp.dll beside ${{ matrix.mode }} exe" }
 
-      - name: Run lab_bundle_smoke, Phase 4A probes/compat & lazcpp_lab
+      - name: Run lab_bundle_smoke, probes/compat, lazcpp_lab & CF3 ABI coverage gate
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $cycles = "${{ inputs.cycles || '20' }}"
           $dllPath = (Resolve-Path "sdk/${{ matrix.dll_rel }}").Path
+          $hdrPath = (Resolve-Path "sdk/include/lazcpp.h").Path
+          $covDir = Join-Path $PWD "out\cov"
+          New-Item -ItemType Directory -Force -Path $covDir | Out-Null
+          $env:LAZCPP_LAB_COV_DIR = $covDir
           $dllArg = @()
           if ("${{ matrix.mode }}" -eq "dynamic") {
             $dllArg = @("--dll", $dllPath)
           }
           .\build\Release\lab_bundle_smoke.exe @dllArg --inspect out\bundle_smoke.png
-          python scripts\run-lab.py --bin-dir build\Release --link-mode "${{ matrix.mode }}" --dll "$dllPath" --skip-main --report-json out\probes_report.json --junit out\probes_junit.xml
-          .\build\Release\lazcpp_lab.exe @dllArg --cycles $cycles --artifacts out --report-json out\report.json --junit out\junit.xml
+          python scripts\run-lab.py --bin-dir build\Release --link-mode "${{ matrix.mode }}" --dll "$dllPath" --cov-dir "$covDir" --skip-main --report-json out\probes_report.json --junit out\probes_junit.xml
+          $mainRc = 0
+          try {
+            .\build\Release\lazcpp_lab.exe @dllArg --cycles $cycles --artifacts out --report-json out\report.json --junit out\junit.xml
+          } catch {
+            $mainRc = 1
+          }
+          python scripts\check-abi-coverage.py --header "$hdrPath" --cov-dir "$covDir" --platform win32
+          if ($mainRc -ne 0) { exit $mainRc }
 
       - name: Upload artifacts & forensics
         if: always()
@@ -92,33 +114,123 @@ jobs:
           path: out/
           if-no-files-found: ignore
 
+  # ==========================================================================
+  # Phase 4C: Windows MinGW-w64 (GCC) Build & Static Embedded Verification
+  # ==========================================================================
+  windows-mingw:
+    name: Windows (MinGW-w64 x64 / embedded)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download lazcpp SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
+          Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
+
+      - name: Configure, Build & Run with MinGW-w64 GCC + Ninja
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $cmakeExe = (Get-Command cmake).Source
+          $ninjaCmd = Get-Command ninja -ErrorAction SilentlyContinue
+          $mingwBin = ''
+          $candidates = @(
+            'C:\ProgramData\mingw64\mingw64\bin',
+            'C:\mingw64\bin',
+            'C:\msys64\mingw64\bin',
+            'C:\msys64\ucrt64\bin'
+          )
+          $gppOnPath = Get-Command g++ -ErrorAction SilentlyContinue
+          if ($gppOnPath) { $candidates = @((Split-Path -Parent $gppOnPath.Source)) + $candidates }
+          foreach ($cand in $candidates) {
+            if ($cand -and (Test-Path "$cand\g++.exe") -and (Test-Path "$cand\gcc.exe") -and (Test-Path "$cand\windres.exe")) {
+              $mingwBin = $cand
+              break
+            }
+          }
+          if (-not $mingwBin) { throw 'MinGW-w64 gcc.exe/g++.exe/windres.exe not found on runner' }
+          Write-Host "Using MinGW-w64 at: $mingwBin"
+          $mingwPosix = $mingwBin.Replace('\', '/')
+          $env:PATH = "$mingwBin;$env:PATH"
+          & "$mingwBin\g++.exe" --version | Select-Object -First 1
+
+          $genArgs = @('-G', 'Ninja')
+          if ($ninjaCmd) {
+            $genArgs += "-DCMAKE_MAKE_PROGRAM=$($ninjaCmd.Source.Replace('\', '/'))"
+          } else {
+            $cleanPath = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'sh.exe')) }) -join ';'
+            $env:PATH = "$mingwBin;$cleanPath"
+            $genArgs = @('-G', 'MinGW Makefiles', "-DCMAKE_MAKE_PROGRAM=$mingwPosix/mingw32-make.exe")
+          }
+          $sdkDir = (Resolve-Path sdk).Path
+          & $cmakeExe -S . -B build-mingw @genArgs `
+            "-DCMAKE_C_COMPILER=$mingwPosix/gcc.exe" `
+            "-DCMAKE_CXX_COMPILER=$mingwPosix/g++.exe" `
+            "-DCMAKE_RC_COMPILER=$mingwPosix/windres.exe" `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DLAZCPP_LINK_MODE=embedded `
+            -DCMAKE_PREFIX_PATH="$sdkDir"
+          & $cmakeExe --build build-mingw --target lab_bundle_smoke lazcpp_lab compat_strict_warnings compat_c11_consumer
+          if (Test-Path build-mingw\lazcpp.dll) { throw "Unexpected lazcpp.dll beside MinGW embedded exe" }
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          .\build-mingw\lab_bundle_smoke.exe --inspect out\mingw_smoke.png
+          .\build-mingw\compat_strict_warnings.exe
+          .\build-mingw\compat_c11_consumer.exe
+          .\build-mingw\lazcpp_lab.exe --filter "contracts/*,abi/*,state_edges/*" --artifacts out --report-json out\mingw_report.json
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-windows-mingw64-embedded
+          path: out/
+          if-no-files-found: ignore
+
+  # ==========================================================================
+  # Standard Matrix: Linux x64 (Qt5 / Qt6 / GTK3 / GTK2) + ARM64 (Qt5)
+  # ==========================================================================
   linux:
-    name: Linux (${{ matrix.ws }} / ${{ matrix.mode }})
+    name: Linux (${{ matrix.arch }} / ${{ matrix.ws }} / ${{ matrix.mode }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-22.04
+            arch: x64
             ws: qt5
             mode: import
             pkgs: libqt5pas1 xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
             env_vars: "GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb"
           - runner: ubuntu-24.04
+            arch: x64
             ws: qt6
             mode: embedded
             pkgs: libqt6widgets6 libqt6printsupport6 xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
             env_vars: "GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb"
           - runner: ubuntu-22.04
+            arch: x64
             ws: gtk3
             mode: embedded
             pkgs: libgtk-3-0 libharfbuzz-gobject0 xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
             env_vars: "GDK_BACKEND=x11"
           - runner: ubuntu-22.04
+            arch: x64
             ws: gtk2
             mode: import
             pkgs: libgtk2.0-0 xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
             env_vars: "GDK_BACKEND=x11"
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            ws: qt5
+            mode: import
+            pkgs: libqt5pas1 xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
+            env_vars: "GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb"
     steps:
       - uses: actions/checkout@v4
 
@@ -131,7 +243,7 @@ jobs:
         run: |
           TAG="${{ inputs.lazcpp_tag || 'v1.2.0' }}"
           mkdir -p sdk
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-${{ matrix.ws }}.tar.gz" \
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-${{ matrix.arch }}-${{ matrix.ws }}.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
 
       - name: Configure & Build (${{ matrix.mode }})
@@ -147,29 +259,98 @@ jobs:
         run: |
           test ! -e build/liblazcpp.so
 
-      - name: Run lab_bundle_smoke, Phase 4A probes/compat & lazcpp_lab under Xvfb
+      - name: Run lab_bundle_smoke, probes/compat, lazcpp_lab & CF3 ABI coverage gate
         run: |
+          set -euo pipefail
           CYCLES="${{ inputs.cycles || '20' }}"
+          COV_DIR="$PWD/out/cov"
+          mkdir -p "$COV_DIR"
           DLL_ARGS=()
           if [[ "${{ matrix.mode }}" != "embedded" ]]; then
-            DLL_ARGS=(--dll "$PWD/sdk/linux-x64/liblazcpp.so")
+            DLL_ARGS=(--dll "$PWD/sdk/linux-${{ matrix.arch }}/liblazcpp.so")
           fi
           env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
             ./build/lab_bundle_smoke --inspect out/bundle_smoke.png
           env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
-            python3 scripts/run-lab.py --bin-dir build --link-mode "${{ matrix.mode }}" "${DLL_ARGS[@]}" --skip-main \
-            --report-json out/probes_report.json --junit out/probes_junit.xml
-          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
-            ./build/lazcpp_lab --cycles "$CYCLES" --artifacts out --report-json out/report.json --junit out/junit.xml
+            python3 scripts/run-lab.py --bin-dir build --link-mode "${{ matrix.mode }}" "${DLL_ARGS[@]}" \
+            --cov-dir "$COV_DIR" --skip-main --report-json out/probes_report.json --junit out/probes_junit.xml
+          MAIN_RC=0
+          LAZCPP_LAB_COV_DIR="$COV_DIR" env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
+            ./build/lazcpp_lab --cycles "$CYCLES" --artifacts out --report-json out/report.json --junit out/junit.xml || MAIN_RC=$?
+          python3 scripts/check-abi-coverage.py --header "$PWD/sdk/include/lazcpp.h" --cov-dir "$COV_DIR" --platform linux
+          exit $MAIN_RC
 
       - name: Upload artifacts & forensics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: lab-linux-${{ matrix.ws }}-${{ matrix.mode }}
+          name: lab-linux-${{ matrix.arch }}-${{ matrix.ws }}-${{ matrix.mode }}
           path: out/
           if-no-files-found: ignore
 
+  # ==========================================================================
+  # Phase 4C: openEuler 24.03 LTS Container Verification (x64 GTK3 embedded)
+  # ==========================================================================
+  linux-openeuler:
+    name: Linux (openEuler 24.03 / gtk3 embedded)
+    runs-on: ubuntu-24.04
+    container:
+      image: openeuler/openeuler:24.03-lts
+    steps:
+      - name: Install build & GTK3 Xvfb runtime deps on openEuler
+        run: |
+          set -euo pipefail
+          echo "max_parallel_downloads=10" >> /etc/dnf/dnf.conf
+          sed -i '/^metalink=/d' /etc/yum.repos.d/*.repo
+          sed -i -E 's|https?://repo\.openeuler\.org|https://repo.huaweicloud.com/openeuler|g' /etc/yum.repos.d/*.repo
+          dnf clean all
+          dnf install -y --disablerepo=update,EPOL,source,debuginfo \
+            --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+            git tar gzip curl gcc-c++ cmake ninja-build python3 \
+            gtk3 harfbuzz xorg-x11-server-Xvfb xauth libX11-devel libXtst-devel wqy-zenhei-fonts
+
+      - uses: actions/checkout@v4
+
+      - name: Download lazcpp GTK3 SDK, Build & Smoke/Core Verification
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          mkdir -p sdk out
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-gtk3.tar.gz" \
+            | tar -xz --strip-components=1 -C sdk
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=embedded -DCMAKE_PREFIX_PATH="$PWD/sdk"
+          cmake --build build --target lab_bundle_smoke lazcpp_lab probe_fpu_mxcsr probe_exit_order compat_c11_consumer
+          test ! -e build/liblazcpp.so
+
+          Xvfb :99 -screen 0 1280x960x24 >/tmp/xvfb.log 2>&1 &
+          XVFB_PID=$!
+          trap 'kill $XVFB_PID 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if [[ -S /tmp/.X11-unix/X99 ]]; then break; fi
+            sleep 0.1
+          done
+          export DISPLAY=:99
+          unset WAYLAND_DISPLAY
+          export GDK_BACKEND=x11
+
+          ./build/compat_c11_consumer
+          ./build/probe_fpu_mxcsr
+          ./build/probe_exit_order --mode no_run
+          ./build/probe_exit_order --mode run_timer_term
+          ./build/lab_bundle_smoke
+          ./build/lazcpp_lab --filter "contracts/*,lifecycle/*,abi/*,lfm/*,state_edges/*" --artifacts out --report-json out/openeuler_report.json
+
+      - name: Upload openEuler artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-linux-openeuler-gtk3-embedded
+          path: out/
+          if-no-files-found: ignore
+
+  # ==========================================================================
+  # Standard Matrix: macOS ARM64 Cocoa (.app Bundle + Codesign)
+  # ==========================================================================
   macos:
     name: macOS (arm64 / Cocoa .app bundle)
     runs-on: macos-15
@@ -192,7 +373,7 @@ jobs:
             -DCMAKE_PREFIX_PATH="$PWD/sdk"
           cmake --build build
 
-      - name: Verify .app Bundle Layout & Codesign (Info.plist / Frameworks / Icon)
+      - name: Verify .app Bundle Layout & Codesign
         run: |
           test -f build/lab_bundle_smoke.app/Contents/Info.plist
           test -f build/lab_bundle_smoke.app/Contents/Frameworks/liblazcpp.dylib
@@ -201,12 +382,20 @@ jobs:
           codesign --verify --deep --strict build/lab_bundle_smoke.app
           ./build/lab_bundle_smoke.app/Contents/MacOS/lab_bundle_smoke --inspect-optional out/bundle_smoke.png
 
-      - name: Run Phase 4A probes/compat & lazcpp_lab
+      - name: Run probes/compat, lazcpp_lab & CF3 macOS coverage gate
         run: |
+          set -euo pipefail
           CYCLES="${{ inputs.cycles || '20' }}"
-          python3 scripts/run-lab.py --bin-dir build --link-mode import --dll "$PWD/sdk/macos-arm64/liblazcpp.dylib" --skip-main \
-            --report-json out/probes_report.json --junit out/probes_junit.xml
-          ./build/lazcpp_lab --cycles "$CYCLES" --artifacts out --report-json out/report.json --junit out/junit.xml
+          COV_DIR="$PWD/out/cov"
+          mkdir -p "$COV_DIR"
+          PROBE_RC=0
+          python3 scripts/run-lab.py --bin-dir build --link-mode import --dll "$PWD/sdk/macos-arm64/liblazcpp.dylib" \
+            --cov-dir "$COV_DIR" --skip-main --report-json out/probes_report.json --junit out/probes_junit.xml || PROBE_RC=$?
+          MAIN_RC=0
+          LAZCPP_LAB_COV_DIR="$COV_DIR" ./build/lazcpp_lab --cycles "$CYCLES" --artifacts out --report-json out/report.json --junit out/junit.xml || MAIN_RC=$?
+          python3 scripts/check-abi-coverage.py --header "$PWD/sdk/include/lazcpp.h" --cov-dir "$COV_DIR" --platform macos
+          if [[ $PROBE_RC -ne 0 ]]; then exit $PROBE_RC; fi
+          exit $MAIN_RC
 
       - name: Upload artifacts & forensics
         if: always()
@@ -216,6 +405,9 @@ jobs:
           path: out/
           if-no-files-found: ignore
 
+  # ==========================================================================
+  # ABI v1 Binary Backward Compatibility (v1.1.0 bin -> target lib)
+  # ==========================================================================
   abi-backward-compat:
     name: ABI v1 Backward Compat (v1.1.0 bin -> ${{ inputs.lazcpp_tag || 'v1.2.0' }} lib, ${{ matrix.os_label }})
     runs-on: ${{ matrix.runner }}
@@ -246,7 +438,6 @@ jobs:
           cmake -S . -B build-abi -A x64 -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$oldSdk"
           cmake --build build-abi --config Release --target lab_bundle_smoke compat_c11_consumer
 
-          # Hot-swap v1.1.0 DLL with target newer DLL without recompiling
           Copy-Item -Force sdk-new\x64\lazcpp.dll build-abi\Release\lazcpp.dll
           $out1 = .\build-abi\Release\compat_c11_consumer.exe | Out-String
           $out2 = .\build-abi\Release\lab_bundle_smoke.exe | Out-String
@@ -268,7 +459,6 @@ jobs:
           cmake -S . -B build-abi -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$PWD/sdk-old"
           cmake --build build-abi --target lab_bundle_smoke compat_c11_consumer
 
-          # Hot-swap v1.1.0 .so with target newer .so and remove sdk-old to prevent any RPATH fallback
           cp -f sdk-new/linux-x64/liblazcpp.so build-abi/liblazcpp.so
           rm -rf sdk-old
           OUT1="$(env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb xvfb-run -a -s '-screen 0 1280x800x24' ./build-abi/compat_c11_consumer)"
@@ -276,3 +466,155 @@ jobs:
           echo "$OUT1"
           echo "$OUT2"
           echo "$OUT1" | grep -qE "lazcpp (1\.([2-9]|[1-9][0-9]+)|[2-9]\.)"
+
+  # ==========================================================================
+  # Deep / Nightly Profile: Suites 14-16 + HiDPI + Pure Wayland + BC6 ASan
+  # ==========================================================================
+  deep-linux-torture:
+    name: Deep Torture (Linux ${{ matrix.ws }} — Suites 14-16 + HiDPI + Wayland + ASan)
+    if: github.event_name == 'schedule' || inputs.profile == 'deep'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ws: qt5
+            pkgs: libqt5pas1 qtwayland5 weston xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
+            wayland_env: "QT_QPA_PLATFORM=wayland"
+          - ws: gtk3
+            pkgs: libgtk-3-0 libharfbuzz-gobject0 weston xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
+            wayland_env: "GDK_BACKEND=wayland"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install deps (Weston Wayland + Xvfb + ASan runtime)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake ${{ matrix.pkgs }}
+
+      - name: Download lazcpp SDK
+        run: |
+          TAG="${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          mkdir -p sdk
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-${{ matrix.ws }}.tar.gz" \
+            | tar -xz --strip-components=1 -C sdk
+
+      - name: Build Release + BC6 ASan/UBSan
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$PWD/sdk"
+          cmake --build build --target lab_bundle_smoke lazcpp_lab lab_exhaustive_rtti lab_chaos_fuzz lab_scale_soak compat_ex3_all_widgets
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZCPP_LINK_MODE=import -DLAZCPP_LAB_SANITIZE=ON -DCMAKE_PREFIX_PATH="$PWD/sdk"
+          cmake --build build-asan --target lazcpp_lab lab_chaos_fuzz
+
+      - name: Run Suites 14-16 (EX1/EX2/EX3 + CF1/CF2 WAL + SS1-SS4 500-round soak)
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
+            ./build/compat_ex3_all_widgets
+          env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
+            ./build/lab_exhaustive_rtti --rounds 10
+          env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
+            ./build/lab_chaos_fuzz --seed 42 --steps 5000 --fuzz-iters 2000 --wal out/chaos_replay.log
+          env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
+            ./build/lab_scale_soak --soak-rounds 500
+
+      - name: Run BC6 ASan + UBSan (C++ wrapper & FFI boundary hygiene)
+        run: |
+          # new_delete_type_mismatch=0 silences an upstream libQt5Pas.so.1 QWidgetPrivate size mismatch
+          # while keeping full heap-UAF, buffer-overflow, double-free, and UBSan checking active.
+          ASAN_OPTIONS=detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x960x24" \
+            ./build-asan/lazcpp_lab --filter "contracts/*,lifecycle/*,abi/*,lfm/*,runtime_hazards/*" --cycles 6
+          ASAN_OPTIONS=detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x960x24" \
+            ./build-asan/lab_chaos_fuzz --seed 7 --steps 500 --fuzz-iters 200
+
+      - name: Run HiDPI (150%/200%) & Host Theme Overrides
+        run: |
+          env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb QT_SCALE_FACTOR=1.5 GDK_BACKEND=x11 GDK_SCALE=2 \
+            xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 144" \
+            ./build/lazcpp_lab --filter "graphics/hidpi*,lfm/*"
+          env -u WAYLAND_DISPLAY GTK_THEME=Adwaita:dark QT_STYLE_OVERRIDE=Fusion GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb \
+            xvfb-run -a -s "-screen 0 1280x960x24" \
+            ./build/lazcpp_lab --filter "contracts/*,lfm/*"
+
+      - name: Run Pure Wayland Headless Compositor (Weston)
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="/tmp/xdg-weston-$$"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 0700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless-backend.so --socket=wayland-1 --width=1280 --height=800 >/tmp/weston.log 2>&1 &
+          WPID=$!
+          trap 'kill $WPID 2>/dev/null || true' EXIT
+          READY=0
+          for _ in $(seq 1 50); do
+            if ! kill -0 "$WPID" 2>/dev/null; then
+              echo "Weston exited prematurely:" >&2
+              cat /tmp/weston.log >&2 || true
+              exit 1
+            fi
+            if [[ -S "$XDG_RUNTIME_DIR/wayland-1" ]]; then
+              READY=1
+              break
+            fi
+            sleep 0.1
+          done
+          if [[ $READY -ne 1 ]]; then
+            echo "Weston socket $XDG_RUNTIME_DIR/wayland-1 did not appear:" >&2
+            cat /tmp/weston.log >&2 || true
+            exit 1
+          fi
+          env -u DISPLAY WAYLAND_DISPLAY=wayland-1 ${{ matrix.wayland_env }} \
+            ./build/lazcpp_lab --filter "contracts/*,lifecycle/*,abi/*,lfm/*" || {
+              echo "--- weston.log ---" >&2
+              cat /tmp/weston.log >&2 || true
+              exit 1
+            }
+
+      - name: Upload deep artifacts & WAL replay log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-deep-linux-${{ matrix.ws }}
+          path: out/
+          if-no-files-found: ignore
+
+  deep-windows-torture:
+    name: Deep Torture (Win64 — Suites 14-16)
+    if: github.event_name == 'schedule' || inputs.profile == 'deep'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download lazcpp SDK & Build Deep Targets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = "${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
+          Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
+          $sdkDir = (Resolve-Path sdk).Path
+          cmake -S . -B build -A x64 -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$sdkDir"
+          cmake --build build --config Release --target lab_exhaustive_rtti lab_chaos_fuzz lab_scale_soak compat_ex3_all_widgets lazcpp_lab
+
+      - name: Run Win64 Deep Torture (EX1-EX3 + CF1-CF2 WAL + SS1-SS4 500-round soak)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          .\build\Release\compat_ex3_all_widgets.exe
+          .\build\Release\lab_chaos_fuzz.exe --seed 42 --steps 5000 --fuzz-iters 2000 --wal out\chaos_replay.log
+          .\build\Release\lab_scale_soak.exe --soak-rounds 500
+          .\build\Release\lab_exhaustive_rtti.exe --rounds 10
+
+      - name: Upload deep artifacts & WAL replay log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-deep-win64
+          path: out/
+          if-no-files-found: ignore

@@ -145,6 +145,15 @@ def main() -> int:
     ap.add_argument("--report-json", default="", help="Merged JSON report path")
     ap.add_argument("--junit", default="", help="Merged JUnit XML report path")
     ap.add_argument("--skip-main", action="store_true", help="Skip main lazcpp_lab suite (run probes/compat only)")
+    ap.add_argument("--profile", default="standard", choices=["standard", "deep"],
+                    help="Execution profile: standard (Suites 1-13 + probes/compat) or deep (+ Suites 14-16)")
+    ap.add_argument("--cov-dir", default="", help="Directory to collect runtime CF3 *.cov.json files")
+    ap.add_argument("--header", default="", help="Path to lazcpp.h for CF3 140/140 ABI coverage gate")
+    ap.add_argument("--preset", default="lcl-all", choices=["lcl-all", "full"],
+                    help="lazcpp feature preset for CF3 methods.json gate")
+    ap.add_argument("--methods-json", default="", help="Optional path to lazcpp spec/methods.json")
+    ap.add_argument("--seed", type=int, default=42, help="Deterministic seed for CF1/CF2 chaos & fuzz")
+    ap.add_argument("--soak-rounds", type=int, default=0, help="Override SS4 soak rounds (default 200 in deep profile)")
     ap.add_argument("--include-unicode-dll-probe", action="store_true",
                     help="Also run P3 unicode_dll_path probe in dynamic mode")
     args = ap.parse_args()
@@ -152,6 +161,13 @@ def main() -> int:
     bin_dir = Path(args.bin_dir).resolve()
     scripts_dir = Path(__file__).resolve().parent
     dll_args = ["--dll", args.dll] if (args.link_mode == "dynamic" and args.dll) else []
+    cov_env = {"LAZCPP_LAB_COV_DIR": str(Path(args.cov_dir).resolve())} if args.cov_dir else None
+    if cov_env:
+        cov_p = Path(args.cov_dir)
+        cov_p.mkdir(parents=True, exist_ok=True)
+        # Clear stale *.cov.json from previous runs to prevent false-pass coverage reuse
+        for old_cov in cov_p.glob("*.cov.json"):
+            old_cov.unlink(missing_ok=True)
 
     results: list[dict] = []
 
@@ -169,7 +185,7 @@ def main() -> int:
                 cmd += ["--report-json", str(Path(args.artifacts) / "main_suite.json")]
                 cmd += ["--junit", str(Path(args.artifacts) / "main_suite.xml")]
             cmd += dll_args
-            res = run_step("suite/lazcpp_lab_main", cmd, args.main_timeout)
+            res = run_step("suite/lazcpp_lab_main", cmd, args.main_timeout, env_extra=cov_env)
             # Echo detailed main suite stdout for CI readability
             if res["stdout"]:
                 print(res["stdout"], flush=True)
@@ -192,7 +208,7 @@ def main() -> int:
         if args.include_unicode_dll_probe and args.link_mode == "dynamic" and args.dll:
             modes.append("unicode_dll_path")
         for m in modes:
-            res = run_step(f"probes/P3_exit_order_{m}", [str(p3), "--mode", m] + dll_args, args.timeout)
+            res = run_step(f"probes/P3_exit_order_{m}", [str(p3), "--mode", m] + dll_args, args.timeout, env_extra=cov_env)
             if m == "no_run" and res["status"] == "PASS" and sys.platform.startswith("linux"):
                 # Verify GTK2 temp dark gtkrc cleanup after child process exit
                 leftovers = []
@@ -205,17 +221,25 @@ def main() -> int:
                     res["message"] = f"stale GTK2 dark rc file(s) left after exit: {leftovers}"
             record(res)
 
+    p4_no_xtest = False
     if p4 := find_binary(bin_dir, "probe_blocking_dlgs"):
-        record(run_step("probes/P4_blocking_dlgs", [str(p4)] + dll_args, args.timeout))
+        p4_res = run_step("probes/P4_blocking_dlgs", [str(p4)] + dll_args, args.timeout, env_extra=cov_env)
+        if p4_res["status"] == "XFAIL" and "XTest not available" in p4_res["message"]:
+            p4_no_xtest = True
+        record(p4_res)
 
-    # 3. Compile-time & runtime hygiene checks (BC1-BC3)
+    # 3. Compile-time & runtime hygiene checks (BC1-BC3, EX3)
     for cname, label in [
         ("compat_multi_tu", "compat/BC1_multi_tu_odr"),
         ("compat_strict_warnings", "compat/BC2_strict_warnings"),
         ("compat_cpp20_consumer", "compat/BC3_cpp20_consumer"),
+        ("compat_ex3_all_widgets", "exhaustive_rtti/EX3_all_widgets_compile"),
     ]:
         if cb := find_binary(bin_dir, cname):
             record(run_step(label, [str(cb)] + dll_args, args.timeout))
+        elif cname == "compat_ex3_all_widgets":
+            record({"name": label, "status": "FAIL", "elapsed_ms": 0.0,
+                    "message": f"binary {cname} not found in {bin_dir}", "stdout": "", "stderr": ""})
 
     if c11 := find_binary(bin_dir, "compat_c11_consumer"):
         record(run_step("compat/BC3_BC4_c11_and_abi_layout", [str(c11)], args.timeout))
@@ -232,6 +256,42 @@ def main() -> int:
             emb_script = scripts_dir / "test-embedded-stress.py"
             record(run_step("embedded/E1_E4_stress",
                             [sys.executable, str(emb_script), "--exe", str(smoke)], max(args.timeout, 120)))
+
+    # 6. Phase 5 Deep Torture Binaries (when --profile deep)
+    if args.profile == "deep":
+        soak_r = args.soak_rounds if args.soak_rounds > 0 else 200
+        wal_args = ["--wal", str(Path(args.artifacts) / "chaos_replay.log")] if args.artifacts else []
+        deep_specs = [
+            ("lab_exhaustive_rtti", "deep/EX1_EX2_exhaustive_rtti", ["--rounds", "8"] + dll_args),
+            ("lab_chaos_fuzz", "deep/CF1_CF2_chaos_and_fuzzer",
+             ["--seed", str(args.seed), "--steps", "3000", "--fuzz-iters", "1000"] + wal_args + dll_args),
+            ("lab_scale_soak", "deep/SS1_SS4_scale_and_soak", ["--soak-rounds", str(soak_r)] + dll_args),
+        ]
+        for dbin, dlabel, dargs in deep_specs:
+            if p := find_binary(bin_dir, dbin):
+                dres = run_step(dlabel, [str(p)] + dargs, max(args.main_timeout, 300))
+                if dres["stdout"]:
+                    print(dres["stdout"], flush=True)
+                record(dres)
+            else:
+                record({"name": dlabel, "status": "FAIL", "elapsed_ms": 0.0,
+                        "message": f"deep binary {dbin} not found in {bin_dir}", "stdout": "", "stderr": ""})
+
+    # 7. CF3 Runtime 140/140 C API + methods.json Dual Coverage Gate (when --cov-dir & --header supplied)
+    if args.cov_dir and args.header:
+        cov_script = scripts_dir / "check-abi-coverage.py"
+        cov_cmd = [
+            sys.executable, str(cov_script),
+            "--header", args.header,
+            "--cov-dir", args.cov_dir,
+            "--platform", sys.platform,
+            "--preset", args.preset,
+        ]
+        if args.methods_json:
+            cov_cmd += ["--methods-json", args.methods_json]
+        if p4_no_xtest:
+            cov_cmd.append("--allow-no-xtest")
+        record(run_step("coverage/CF3_140_c_abi_and_methods_gate", cov_cmd, args.timeout))
 
     passed = sum(1 for r in results if r["status"] == "PASS")
     failed = sum(1 for r in results if r["status"] == "FAIL")

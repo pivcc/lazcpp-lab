@@ -1,5 +1,6 @@
 #include "core/LabHarness.hpp"
 #include "core/LabDriver.hpp"
+#include "core/AbiCoverage.hpp"
 
 // Consume lightweight split headers added in lazcpp v1.2.0
 #include "lazcpp/widgets/grids.hpp"
@@ -69,8 +70,11 @@ LAB_TEST("feature_packs/synedit_adaptive", ctx) {
     LazVal argLine = laz::detail::makeArgInt(3);
     LazVal argSave = laz::detail::makeArgStr(outStr.c_str());
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, synH, "LoadFromFile", &argLoad, 1, nullptr) == LAZ_OK, "SynEdit.LoadFromFile");
+    LAB_COVER_METHOD("SynEdit.LoadFromFile");
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, synH, "GotoLine", &argLine, 1, nullptr) == LAZ_OK, "SynEdit.GotoLine");
+    LAB_COVER_METHOD("SynEdit.GotoLine");
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, synH, "SaveToFile", &argSave, 1, nullptr) == LAZ_OK, "SynEdit.SaveToFile");
+    LAB_COVER_METHOD("SynEdit.SaveToFile");
     LAB_CHECK(ctx, std::filesystem::exists(outFile) && std::filesystem::file_size(outFile) > 20,
               "SynEdit::saveToFile failed on CJK path");
 
@@ -80,6 +84,7 @@ LAB_TEST("feature_packs/synedit_adaptive", ctx) {
     lab::LabDriver::yield(3, 3);
 
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, synH, "ClearAll", nullptr, 0, nullptr) == LAZ_OK, "SynEdit.ClearAll");
+    LAB_COVER_METHOD("SynEdit.ClearAll");
     ctx.noteMetric("preset=full highlighters=4 fileIO=ok");
     form->hide();
     ctx.clearForensics();
@@ -114,14 +119,17 @@ LAB_TEST("feature_packs/tachart_adaptive", ctx) {
         LazVal argObj = laz::detail::makeArgObj(s);
         LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, chartH, "AddSeries", &argObj, 1, nullptr) == LAZ_OK, "Chart.AddSeries");
     }
+    LAB_COVER_METHOD("Chart.AddSeries");
     auto addPt = [&](LazHandle s, double x, double y, const std::string &lbl) {
         LazVal a[3] = {laz::detail::makeArgFloat(x), laz::detail::makeArgFloat(y), laz::detail::makeArgStr(lbl.c_str())};
         LazVal ret{};
         LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, s, "AddXY", a, 3, &ret) == LAZ_OK, "Series.AddXY");
+        LAB_COVER_METHOD("ChartSeries.AddXY");
     };
     auto seriesCount = [&](LazHandle s) -> int64_t {
         LazVal ret{};
         LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, s, "Count", nullptr, 0, &ret) == LAZ_OK, "Series.Count");
+        LAB_COVER_METHOD("ChartSeries.Count");
         return ret.v.i;
     };
     for (int i = 0; i < 20; ++i) {
@@ -135,12 +143,15 @@ LAB_TEST("feature_packs/tachart_adaptive", ctx) {
     LAB_CHECK(ctx, seriesCount(sPie) == 2, "PieSeries count mismatch");
 
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, chartH, "ZoomFull", nullptr, 0, nullptr) == LAZ_OK, "Chart.ZoomFull");
+    LAB_COVER_METHOD("Chart.ZoomFull");
     form->show();
     lab::LabDriver::yield(6, 6);
 
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, sLine, "Clear", nullptr, 0, nullptr) == LAZ_OK, "LineSeries.Clear");
+    LAB_COVER_METHOD("ChartSeries.Clear");
     LAB_CHECK(ctx, seriesCount(sLine) == 0, "LineSeries::clear failed");
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, chartH, "ClearSeries", nullptr, 0, nullptr) == LAZ_OK, "Chart.ClearSeries");
+    LAB_COVER_METHOD("Chart.ClearSeries");
     ctx.noteMetric("preset=full series=4 pts=62");
     form->hide();
     ctx.clearForensics();
@@ -220,17 +231,23 @@ LAB_TEST("feature_packs/methods_json_catalog_all", ctx) {
     lab::LabDriver::yield(4, 4);
 
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, ed.raw(), "SelectAll", nullptr, 0, nullptr) == LAZ_OK, "Edit.SelectAll");
+    LAB_COVER_METHOD("Edit.SelectAll");
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, ed.raw(), "CopyToClipboard", nullptr, 0, nullptr) == LAZ_OK, "Edit.CopyToClipboard");
+    LAB_COVER_METHOD("Edit.CopyToClipboard");
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, ed.raw(), "ClearSelection", nullptr, 0, nullptr) == LAZ_OK, "Edit.ClearSelection");
+    LAB_COVER_METHOD("Edit.ClearSelection");
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, ed.raw(), "Undo", nullptr, 0, nullptr) == LAZ_OK, "Edit.Undo");
+    LAB_COVER_METHOD("Edit.Undo");
     laz::Clipboard::setText("PastedXYZ");
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, ed.raw(), "SelectAll", nullptr, 0, nullptr) == LAZ_OK, "Edit.SelectAll 2");
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, ed.raw(), "PasteFromClipboard", nullptr, 0, nullptr) == LAZ_OK, "Edit.PasteFromClipboard");
+    LAB_COVER_METHOD("Edit.PasteFromClipboard");
 
     // 2. TMemo (appendLine)
     auto memo = form->add<laz::Memo>().bounds(204, 12, 180, 80);
     LazVal lineArg = laz::detail::makeArgStr("Appended-Line-1");
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, memo.raw(), "AppendLine", &lineArg, 1, nullptr) == LAZ_OK, "Memo.AppendLine");
+    LAB_COVER_METHOD("Memo.AppendLine");
     LAB_CHECK(ctx, memo.lines().count() >= 1, "Memo.AppendLine added line");
 
     // 3. TStringGrid (7 methods: autoSizeColumns, autoSizeColumn, sortColRow, insertRowWithValues, deleteRow, saveToCsvFile, loadFromCsvFile)
@@ -245,23 +262,23 @@ LAB_TEST("feature_packs/methods_json_catalog_all", ctx) {
     LAZ_INVOKE(laz_grid_set_cell, grid.raw(), 0, 3, "Mid");
     LAZ_INVOKE(laz_grid_set_cell, grid.raw(), 1, 3, "20");
 
-    grid.autoSizeColumns();
-    grid.autoSizeColumn(0);
-    grid.sortColRow(true, 0);
+    grid.autoSizeColumns(); LAB_COVER_METHOD("StringGrid.AutoSizeColumns");
+    grid.autoSizeColumn(0); LAB_COVER_METHOD("StringGrid.AutoSizeColumn");
+    grid.sortColRow(true, 0); LAB_COVER_METHOD("StringGrid.SortColRow");
     LAB_CHECK(ctx, laz::detail::copyStr(LAZ_INVOKE(laz_grid_get_cell, grid.raw(), 0, 1)) == "Alpha",
               "StringGrid.sortColRow expected row 1 = Alpha");
 
     int64_t rowsBefore = grid.getInt("RowCount");
-    grid.insertRowWithValues(2);
+    grid.insertRowWithValues(2); LAB_COVER_METHOD("StringGrid.InsertRow");
     LAB_CHECK(ctx, grid.getInt("RowCount") == rowsBefore + 1, "StringGrid.insertRowWithValues");
-    grid.deleteRow(2);
+    grid.deleteRow(2); LAB_COVER_METHOD("StringGrid.DeleteRow");
     LAB_CHECK(ctx, grid.getInt("RowCount") == rowsBefore, "StringGrid.deleteRow");
 
     std::string csvPath = ctx.artifactPath("fp4_grid.csv");
-    grid.saveToCsvFile(csvPath);
+    grid.saveToCsvFile(csvPath); LAB_COVER_METHOD("StringGrid.SaveToCSVFile");
     LAB_CHECK(ctx, std::filesystem::exists(csvPath) && std::filesystem::file_size(csvPath) > 10, "StringGrid.saveToCsvFile");
     LAZ_INVOKE(laz_grid_clear, grid.raw());
-    grid.loadFromCsvFile(csvPath);
+    grid.loadFromCsvFile(csvPath); LAB_COVER_METHOD("StringGrid.LoadFromCSVFile");
     LAB_CHECK(ctx, laz::detail::copyStr(LAZ_INVOKE(laz_grid_get_cell, grid.raw(), 0, 1)) == "Alpha",
               "StringGrid.loadFromCsvFile roundtrip mismatch");
 
@@ -270,9 +287,10 @@ LAB_TEST("feature_packs/methods_json_catalog_all", ctx) {
     clb.bounds(344, 104, 150, 100);
     laz::Strings(clb.getObj("Items")).add("A");
     laz::Strings(clb.getObj("Items")).add("B");
-    clb.setItemChecked(0, true);
+    clb.setItemChecked(0, true); LAB_COVER_METHOD("CheckListBox.SetItemChecked");
     LAB_CHECK(ctx, clb.isItemChecked(0) && !clb.isItemChecked(1), "CheckListBox set/isItemChecked");
-    clb.checkAll(true);
+    LAB_COVER_METHOD("CheckListBox.IsItemChecked");
+    clb.checkAll(true); LAB_COVER_METHOD("CheckListBox.CheckAll");
     LAB_CHECK(ctx, clb.isItemChecked(0) && clb.isItemChecked(1), "CheckListBox checkAll(true)");
     clb.checkAll(false);
     LAB_CHECK(ctx, !clb.isItemChecked(0) && !clb.isItemChecked(1), "CheckListBox checkAll(false)");
@@ -282,36 +300,43 @@ LAB_TEST("feature_packs/methods_json_catalog_all", ctx) {
     cg.bounds(504, 104, 150, 100);
     laz::Strings(cg.getObj("Items")).add("Opt1");
     laz::Strings(cg.getObj("Items")).add("Opt2");
-    cg.setItemChecked(1, true);
+    cg.setItemChecked(1, true); LAB_COVER_METHOD("CheckGroup.SetItemChecked");
     LAB_CHECK(ctx, !cg.isItemChecked(0) && cg.isItemChecked(1), "CheckGroup set/isItemChecked");
+    LAB_COVER_METHOD("CheckGroup.IsItemChecked");
 
     // 6. TProgressBar (2 methods: stepIt, stepBy)
     auto pb = laz::widgets::ProgressBar::create(form->raw(), form->raw());
     pb.bounds(12, 276, 320, 22).setInt("Min", 0).setInt("Max", 100).step(10).position(10);
-    pb.stepIt();
+    pb.stepIt(); LAB_COVER_METHOD("ProgressBar.StepIt");
     LAB_CHECK(ctx, pb.position() == 20, "ProgressBar.stepIt expected 20, got " + std::to_string(pb.position()));
-    pb.stepBy(15);
+    pb.stepBy(15); LAB_COVER_METHOD("ProgressBar.StepBy");
     LAB_CHECK(ctx, pb.position() == 35, "ProgressBar.stepBy expected 35, got " + std::to_string(pb.position()));
 
     // 7. TTreeView (4 methods: fullExpand, fullCollapse, beginUpdate, endUpdate)
     auto tv = laz::widgets::TreeView::create(form->raw(), form->raw());
     tv.bounds(344, 216, 150, 120);
-    tv.beginUpdate();
+    tv.beginUpdate(); LAB_COVER_METHOD("TreeView.BeginUpdate");
     LazHandle r = LAZ_INVOKE(laz_tree_add_root, tv.raw(), "Root");
     LAZ_INVOKE(laz_tree_add_child, tv.raw(), r, "Leaf");
-    tv.endUpdate();
+    tv.endUpdate(); LAB_COVER_METHOD("TreeView.EndUpdate");
     tv.fullExpand().fullCollapse().fullExpand();
+    LAB_COVER_METHOD("TreeView.FullExpand");
+    LAB_COVER_METHOD("TreeView.FullCollapse");
 
     // 8. TListView (3 methods: beginUpdate, endUpdate, setItemCount)
     auto lv = laz::widgets::ListView::create(form->raw(), form->raw());
     lv.bounds(504, 216, 150, 120).ownerData(true);
     lv.beginUpdate().setItemCount(25).endUpdate();
+    LAB_COVER_METHOD("ListView.BeginUpdate");
+    LAB_COVER_METHOD("ListView.SetItemCount");
+    LAB_COVER_METHOD("ListView.EndUpdate");
     LAB_CHECK(ctx, LAZ_INVOKE(laz_lv_count, lv.raw()) == 25, "ListView.setItemCount(25)");
 
     // 9. TShellTreeView (1 method: selectedPath) — rooted at empty temp dir to avoid OS drive scans
     auto stv = laz::widgets::ShellTreeView::create(form->raw(), form->raw());
     stv.bounds(12, 310, 200, 90).root(shellRoot.utf8());
     (void)stv.selectedPath();
+    LAB_COVER_METHOD("ShellTreeView.GetPathFromSelected");
 
     ctx.noteMetric("catalogMethodsVerified=28/28");
     form->hide();

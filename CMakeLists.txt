@@ -13,6 +13,27 @@ set(LAZCPP_LINK_MODE "import" CACHE STRING "lazcpp link mode: import, embedded, 
 set_property(CACHE LAZCPP_LINK_MODE PROPERTY STRINGS import embedded dynamic)
 
 option(LAZCPP_LAB_MACOS_BUNDLE "Build lab_bundle_smoke as a macOS .app bundle" OFF)
+option(LAZCPP_LAB_SANITIZE "Enable ASan + UBSan (BC6) on C++ test targets" OFF)
+
+if(LAZCPP_LAB_SANITIZE)
+    if(MINGW)
+        message(FATAL_ERROR "LAZCPP_LAB_SANITIZE=ON is not supported on MinGW-w64 (no libasan/libubsan)")
+    elseif(MSVC)
+        if(LAZCPP_LINK_MODE STREQUAL "embedded")
+            message(WARNING "LAZCPP_LAB_SANITIZE=ON with MSVC embedded (/MT) mode requires matching ASan static CRT")
+        endif()
+        # MSVC /fsanitize=address is incompatible with /RTC1 in Debug configurations (D8016)
+        foreach(_flag_var IN ITEMS CMAKE_C_FLAGS_DEBUG CMAKE_CXX_FLAGS_DEBUG)
+            if(DEFINED ${_flag_var})
+                string(REGEX REPLACE "/RTC(1|s|u|su)" "" ${_flag_var} "${${_flag_var}}")
+            endif()
+        endforeach()
+        add_compile_options(/fsanitize=address /Zi)
+    else()
+        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
+        add_link_options(-fsanitize=address,undefined)
+    endif()
+endif()
 
 # Convenience: auto-discover sibling ../lazcpp/build/sdk if CMAKE_PREFIX_PATH was not supplied
 if(NOT CMAKE_PREFIX_PATH AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../lazcpp/build/sdk/lazcppConfig.cmake")
@@ -68,6 +89,7 @@ add_executable(lazcpp_lab
     src/suites/SuiteHandleRecreate.cpp
     src/suites/SuiteStateEdges.cpp
     src/suites/SuiteFeaturePacks.cpp
+    src/suites/SuiteAbiCoverage.cpp
 )
 
 target_include_directories(lazcpp_lab PRIVATE
@@ -125,14 +147,17 @@ endif()
 # ============================================================================
 function(_lab_configure_helper_exe target)
     target_link_libraries(${target} PRIVATE ${_LAB_LAZCPP_TARGET} ${_LAB_EXTRA_LIBS})
-    if(_LAB_EXTRA_INC)
-        target_include_directories(${target} PRIVATE ${_LAB_EXTRA_INC})
-    endif()
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${_LAB_EXTRA_INC})
     if(_LAB_EXTRA_DEFS)
         target_compile_definitions(${target} PRIVATE ${_LAB_EXTRA_DEFS})
     endif()
-    if(MINGW AND LAZCPP_LINK_MODE STREQUAL "embedded")
-        target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
+    if(MSVC)
+        target_link_libraries(${target} PRIVATE psapi)
+    elseif(MINGW)
+        target_link_libraries(${target} PRIVATE psapi)
+        if(LAZCPP_LINK_MODE STREQUAL "embedded")
+            target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
+        endif()
     endif()
     # Avoid parallel POST_BUILD races writing the same lazcpp.dll/.so; lazcpp_lab/lab_bundle_smoke/c11 already copy it
     lazcpp_configure_app(${target} NO_DLL_COPY)
@@ -193,3 +218,53 @@ set_target_properties(compat_cpp20_consumer PROPERTIES
     CXX_EXTENSIONS OFF
 )
 _lab_configure_helper_exe(compat_cpp20_consumer)
+
+# ============================================================================
+# Phase 5: Deep torture binaries (Suites 14-16) & EX3 generated all-widgets check
+# ============================================================================
+foreach(_deep IN ITEMS lab_exhaustive_rtti lab_chaos_fuzz lab_scale_soak)
+    add_executable(${_deep} "src/deep/${_deep}.cpp")
+    _lab_configure_helper_exe(${_deep})
+    target_compile_definitions(${_deep} PRIVATE LAZCPP_LAB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    if(MSVC)
+        target_compile_options(${_deep} PRIVATE /W4 /wd4100 /wd4996)
+    else()
+        target_compile_options(${_deep} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+endforeach()
+
+# EX3: Auto-generate compile & instantiate check for all 104+ generated wrapper classes
+find_program(_LAB_PYTHON_EXE NAMES python3 python)
+set(_LAZ_PRIMARY_INC "${LAZCPP_INCLUDE_DIR}")
+if(NOT _LAZ_PRIMARY_INC AND DEFINED lazcpp_DIR)
+    set(_LAZ_PRIMARY_INC "${lazcpp_DIR}/include")
+endif()
+if(NOT _LAB_PYTHON_EXE)
+    message(WARNING "Python 3 not found; skipping compat_ex3_all_widgets (EX3) target generation")
+elseif(NOT EXISTS "${_LAZ_PRIMARY_INC}/lazcpp_widgets.hpp")
+    message(WARNING "lazcpp_widgets.hpp not found under '${_LAZ_PRIMARY_INC}'; skipping compat_ex3_all_widgets (EX3)")
+else()
+    file(GLOB _EX3_SPLIT_HDRS CONFIGURE_DEPENDS "${_LAZ_PRIMARY_INC}/lazcpp/widgets/*.hpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen-ex3-widgets-test.py"
+        "${_LAZ_PRIMARY_INC}/lazcpp_widgets.hpp"
+        ${_EX3_SPLIT_HDRS}
+    )
+    set(_EX3_GEN_CPP "${CMAKE_CURRENT_BINARY_DIR}/generated/ex3_all_widgets.cpp")
+    execute_process(
+        COMMAND "${_LAB_PYTHON_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen-ex3-widgets-test.py"
+                --include-dir "${_LAZ_PRIMARY_INC}"
+                --out "${_EX3_GEN_CPP}"
+        RESULT_VARIABLE _EX3_RC
+    )
+    if(NOT _EX3_RC EQUAL 0 OR NOT EXISTS "${_EX3_GEN_CPP}")
+        message(FATAL_ERROR "EX3 generator failed (rc=${_EX3_RC}) for ${_LAZ_PRIMARY_INC}")
+    endif()
+    add_executable(compat_ex3_all_widgets "${_EX3_GEN_CPP}")
+    _lab_configure_helper_exe(compat_ex3_all_widgets)
+    if(MSVC)
+        target_compile_options(compat_ex3_all_widgets PRIVATE /W4 /wd4100 /wd4996)
+    else()
+        target_compile_options(compat_ex3_all_widgets PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+endif()

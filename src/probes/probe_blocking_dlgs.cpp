@@ -1,4 +1,5 @@
 #include "lazcpp.hpp"
+#include "core/AbiCoverage.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -101,10 +102,12 @@ int main(int argc, char **argv) {
             std::cerr << "FAIL: laz_dialog_execute(TForm) returned non-zero\n";
             return 1;
         }
+        LAB_COVER_NEG("laz_dialog_execute");
         rt.clearError();
 
 #if defined(__APPLE__)
         // Headless macOS CI restricts synthetic CGEvent keystrokes to system NSAlert panels.
+        lab::cov::Registry::instance().flushToEnvDir("probe_blocking_dlgs");
         std::cout << "XFAIL: probe_blocking_dlgs -> macOS headless CI restricts NSAlert automation (negative checks passed)\n";
         return 3;
 #elif defined(_WIN32)
@@ -122,6 +125,7 @@ int main(int argc, char **argv) {
                 std::cerr << "FAIL: laz_show_message dialog was not dismissed by helper\n";
                 return 1;
             }
+            LAB_COVER_POS("laz_show_message");
         }
 
         // 2. Automated laz_message_dlg (Yes / No -> IDYES = 6 -> LAZ_MR_YES = 6)
@@ -137,6 +141,8 @@ int main(int argc, char **argv) {
                 std::cerr << "FAIL: laz_message_dlg unexpected result mr=" << mr << "\n";
                 return 1;
             }
+            LAB_COVER_POS("laz_message_dlg");
+            lab::cov::Registry::instance().flushToEnvDir("probe_blocking_dlgs");
             std::cout << "PASS: probe_blocking_dlgs | showMessage=ok messageDlgMr=" << mr << "\n";
         }
         return 0;
@@ -156,6 +162,7 @@ int main(int argc, char **argv) {
             LAZ_INVOKE(laz_show_message, "lazcpp-lab P4 automated ShowMessage");
             done.store(true, std::memory_order_release);
             helper.join();
+            LAB_COVER_POS("laz_show_message");
         }
         {
             std::atomic<bool> done{false};
@@ -168,10 +175,13 @@ int main(int argc, char **argv) {
                 std::cerr << "FAIL: laz_message_dlg unexpected result mr=" << mr << "\n";
                 return 1;
             }
+            LAB_COVER_POS("laz_message_dlg");
+            lab::cov::Registry::instance().flushToEnvDir("probe_blocking_dlgs");
             std::cout << "PASS: probe_blocking_dlgs | showMessage=ok messageDlgMr=" << mr << "\n";
         }
         return 0;
 #else
+        lab::cov::Registry::instance().flushToEnvDir("probe_blocking_dlgs");
         std::cout << "XFAIL: probe_blocking_dlgs -> XTest not available (negative checks passed)\n";
         return 3;
 #endif

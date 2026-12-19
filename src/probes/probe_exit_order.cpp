@@ -1,4 +1,5 @@
 #include "lazcpp.hpp"
+#include "core/AbiCoverage.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -93,6 +94,9 @@ int main(int argc, char **argv) {
 
         if (mode == "run_timer_term") {
             auto form = app.createForm();
+            LAB_COVER_POS("laz_app_create_form");
+            (void)LAZ_INVOKE(laz_app_main_form);
+            LAB_COVER_POS("laz_app_main_form");
             form.name("RunTimerForm").caption("RunTimerTerm").bounds(40, 40, 280, 150);
             int ticks = 0;
             auto timer = laz::Timer::create(form.raw(), 40, false);
@@ -100,10 +104,13 @@ int main(int argc, char **argv) {
                 ++ticks;
                 timer.enabled(false);
                 app.terminate();
+                LAB_COVER_POS("laz_app_terminate");
             });
             timer.enabled(true);
             form.show();
             app.run();
+            LAB_COVER_POS("laz_app_run");
+            lab::cov::Registry::instance().flushToEnvDir("probe_exit_order_run");
             if (ticks != 1) {
                 std::cerr << "FAIL: run_timer_term expected ticks=1, got " << ticks << "\n";
                 return 1;
