@@ -412,7 +412,9 @@ LAB_TEST("feature_packs/inspect_positive_and_negative_selftest", ctx) {
         badForm->add<laz::Button>("OvA").name("BtnOvA").bounds(10, 10, 90, 36);
         badForm->add<laz::Button>("OvB").name("BtnOvB").bounds(40, 20, 90, 36);
         badForm->add<laz::Button>("Ovf").name("BtnOvf").bounds(260, 80, 100, 30);
-        badForm->add<laz::Panel>().name("PnlZero").bounds(10, 120, 0, 0);
+        // Use a non-windowed TGraphicControl (TLabel, AutoSize=false) for zero_size because
+        // GTK2/GTK3 clamps windowed TWinControl (TPanel) 0x0 to 1x1 due to X11 XCreateWindow limits.
+        badForm->add<laz::Label>("").name("LblZero").autoSize(false).bounds(10, 120, 0, 0);
 
         // Hidden form capturePng must safely return false
         LAB_CHECK(ctx, !laz::inspect::capturePng(*badForm, ctx.artifactPath("fp6_hidden_should_fail.png")),
