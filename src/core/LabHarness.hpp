@@ -112,6 +112,59 @@ struct XFailSignal : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+inline std::filesystem::path utf8Path(const std::string &u8) {
+#if defined(__cpp_char8_t)
+    return std::filesystem::path(std::u8string(u8.begin(), u8.end()));
+#else
+    return std::filesystem::u8path(u8);
+#endif
+}
+
+inline std::string toUtf8(const std::filesystem::path &p) {
+#if defined(__cpp_char8_t)
+    auto u8 = p.u8string();
+    return std::string(reinterpret_cast<const char *>(u8.data()), u8.size());
+#else
+    return p.u8string();
+#endif
+}
+
+// RAII temporary directory (declare BEFORE Owned<Form> so forms/controls release locks first)
+class TempDirGuard {
+public:
+    explicit TempDirGuard(const std::string &utf8DirName)
+        : path_(std::filesystem::temp_directory_path() / utf8Path(utf8DirName)) {
+        std::error_code ec;
+        std::filesystem::remove_all(path_, ec);
+        std::filesystem::create_directories(path_, ec);
+    }
+    ~TempDirGuard() {
+        std::error_code ec;
+        std::filesystem::remove_all(path_, ec);
+    }
+    TempDirGuard(const TempDirGuard &) = delete;
+    TempDirGuard &operator=(const TempDirGuard &) = delete;
+
+    const std::filesystem::path &path() const noexcept { return path_; }
+    std::filesystem::path child(const std::string &utf8Rel) const { return path_ / utf8Path(utf8Rel); }
+    std::string utf8() const { return toUtf8(path_); }
+
+private:
+    std::filesystem::path path_;
+};
+
+// RAII guard resetting laz::Runtime::setExceptionHandler(nullptr) on scope exit
+struct ExceptionHandlerGuard {
+    explicit ExceptionHandlerGuard(std::function<void(const std::exception &)> fn) {
+        laz::Runtime::setExceptionHandler(std::move(fn));
+    }
+    ~ExceptionHandlerGuard() {
+        laz::Runtime::setExceptionHandler(nullptr);
+    }
+    ExceptionHandlerGuard(const ExceptionHandlerGuard &) = delete;
+    ExceptionHandlerGuard &operator=(const ExceptionHandlerGuard &) = delete;
+};
+
 inline std::string sanitizeName(const std::string &s) {
     std::string out;
     out.reserve(s.size());

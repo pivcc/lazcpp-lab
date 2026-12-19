@@ -58,6 +58,8 @@ def run_step(name: str, cmd: list[str], timeout_s: int, env_extra: dict | None =
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
         )
         elapsed_ms = (time.monotonic() - t0) * 1000.0
@@ -71,7 +73,13 @@ def run_step(name: str, cmd: list[str], timeout_s: int, env_extra: dict | None =
             msg = out.splitlines()[-1] if out else (err or "xfail")
         else:
             status = "FAIL"
-            tail = err or (out.splitlines()[-1] if out else "")
+            fail_lines = [ln for ln in out.splitlines() if "[FAIL" in ln or "FAIL:" in ln]
+            if fail_lines:
+                tail = " | ".join(fail_lines[:3])
+            elif err:
+                tail = err
+            else:
+                tail = out.splitlines()[-1] if out else ""
             msg = f"{decode_exit(proc.returncode)}: {tail}"
         return {
             "name": name,
@@ -114,7 +122,12 @@ def write_junit(path: Path, results: list[dict]) -> None:
         )
         if r["status"] == "FAIL":
             f = ET.SubElement(tc, "failure", message=r["message"][:500])
-            f.text = (r.get("stderr") or r.get("stdout") or r["message"])[:4000]
+            parts = []
+            if r.get("stdout"):
+                parts.append(r["stdout"])
+            if r.get("stderr"):
+                parts.append("--- stderr ---\n" + r["stderr"])
+            f.text = ("\n".join(parts) if parts else r["message"])[:8000]
         elif r["status"] == "XFAIL":
             ET.SubElement(tc, "skipped", message=r["message"][:500])
     ET.ElementTree(suite).write(path, encoding="utf-8", xml_declaration=True)

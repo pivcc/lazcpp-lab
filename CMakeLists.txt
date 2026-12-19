@@ -63,6 +63,11 @@ add_executable(lazcpp_lab
     src/suites/SuiteReftest.cpp
     src/suites/SuiteLfmEdge.cpp
     src/suites/SuiteAbiFuzz.cpp
+    src/suites/SuiteGraphics.cpp
+    src/suites/SuiteRuntimeHazards.cpp
+    src/suites/SuiteHandleRecreate.cpp
+    src/suites/SuiteStateEdges.cpp
+    src/suites/SuiteFeaturePacks.cpp
 )
 
 target_include_directories(lazcpp_lab PRIVATE

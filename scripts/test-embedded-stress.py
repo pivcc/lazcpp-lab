@@ -29,6 +29,8 @@ def run_smoke(exe: str, env_overrides: dict, timeout: int = 30) -> subprocess.Co
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
     )
 
@@ -65,6 +67,8 @@ def test_e2_corrupt_cache_self_heal(exe: str, work: Path) -> tuple[bool, str]:
     if not extracted:
         return False, f"no extracted library found under {cache}"
 
+    orig_sizes = {p: p.stat().st_size for p in extracted}
+
     # Corrupt all extracted libraries with bogus bytes (triggers size/CRC32 mismatch on next launch)
     for p in extracted:
         p.write_bytes(b"CORRUPT_LAZCPP_CACHE_PAYLOAD_12345")
@@ -74,8 +78,8 @@ def test_e2_corrupt_cache_self_heal(exe: str, work: Path) -> tuple[bool, str]:
         return False, f"self-heal failed rc={r2.returncode} stderr={r2.stderr.strip()}"
 
     for p in extracted:
-        if p.stat().st_size < 1024:
-            return False, f"corrupted file was not healed: {p}"
+        if p.stat().st_size != orig_sizes[p]:
+            return False, f"corrupted file size mismatch after heal: {p} ({p.stat().st_size} != {orig_sizes[p]})"
     return True, f"healed {len(extracted)} corrupted file(s)"
 
 
@@ -86,13 +90,28 @@ def test_e3_concurrent_cold_start(exe: str, work: Path, workers: int = 6) -> tup
     if sys.platform.startswith("linux"):
         env["LAZCPP_EMBED_MODE"] = "disk"
 
+    def _run_one() -> subprocess.CompletedProcess:
+        r = run_smoke(exe, env, 45)
+        # On headless Linux CI, 6 simultaneous Qt6 xcb clients can transiently saturate Xvfb's socket backlog.
+        # Retry once ONLY for explicit X11 display-connect refusal (never mask extraction/CRC/dlopen races).
+        if (
+            sys.platform.startswith("linux")
+            and r.returncode != 0
+            and "could not connect to display" in (r.stderr or "").lower()
+        ):
+            r = run_smoke(exe, env, 45)
+        return r
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-        futs = [ex.submit(run_smoke, exe, env, 45) for _ in range(workers)]
+        futs = [ex.submit(_run_one) for _ in range(workers)]
         results = [f.result() for f in futs]
 
     failures = [(i, r.returncode, r.stderr.strip()) for i, r in enumerate(results) if r.returncode != 0]
     if failures:
         return False, f"{len(failures)}/{workers} concurrent startups failed: {failures[0]}"
+    leftover_tmps = [str(p.name) for p in cache.rglob("*.tmp")]
+    if leftover_tmps:
+        return False, f"leftover temp file(s) after concurrent startup: {leftover_tmps}"
     return True, f"{workers}/{workers} concurrent cold-starts succeeded"
 
 

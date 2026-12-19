@@ -1,0 +1,472 @@
+#include "core/LabHarness.hpp"
+#include "core/LabDriver.hpp"
+#include "core/PixelDiff.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#  include <windows.h>
+#endif
+
+namespace {
+
+bool writeSolidBmp24(const std::filesystem::path &path, int w, int h, uint8_t r, uint8_t g, uint8_t b) {
+    if (w <= 0 || h <= 0) return false;
+    int rowStride = ((w * 3 + 3) / 4) * 4;
+    uint32_t imgSize = static_cast<uint32_t>(rowStride * h);
+    uint32_t fileSize = 54u + imgSize;
+
+    std::vector<uint8_t> buf(fileSize, 0);
+    // BITMAPFILEHEADER
+    buf[0] = 'B'; buf[1] = 'M';
+    buf[2] = static_cast<uint8_t>(fileSize & 0xFFu);
+    buf[3] = static_cast<uint8_t>((fileSize >> 8) & 0xFFu);
+    buf[4] = static_cast<uint8_t>((fileSize >> 16) & 0xFFu);
+    buf[5] = static_cast<uint8_t>((fileSize >> 24) & 0xFFu);
+    buf[10] = 54;
+    // BITMAPINFOHEADER
+    buf[14] = 40;
+    buf[18] = static_cast<uint8_t>(w & 0xFF);
+    buf[19] = static_cast<uint8_t>((w >> 8) & 0xFF);
+    buf[20] = static_cast<uint8_t>((w >> 16) & 0xFF);
+    buf[21] = static_cast<uint8_t>((w >> 24) & 0xFF);
+    buf[22] = static_cast<uint8_t>(h & 0xFF);
+    buf[23] = static_cast<uint8_t>((h >> 8) & 0xFF);
+    buf[24] = static_cast<uint8_t>((h >> 16) & 0xFF);
+    buf[25] = static_cast<uint8_t>((h >> 24) & 0xFF);
+    buf[26] = 1;  // planes
+    buf[28] = 24; // bpp
+    buf[34] = static_cast<uint8_t>(imgSize & 0xFFu);
+    buf[35] = static_cast<uint8_t>((imgSize >> 8) & 0xFFu);
+    buf[36] = static_cast<uint8_t>((imgSize >> 16) & 0xFFu);
+    buf[37] = static_cast<uint8_t>((imgSize >> 24) & 0xFFu);
+
+    for (int y = 0; y < h; ++y) {
+        uint8_t *row = buf.data() + 54 + static_cast<size_t>(y) * static_cast<size_t>(rowStride);
+        for (int x = 0; x < w; ++x) {
+            row[x * 3 + 0] = b;
+            row[x * 3 + 1] = g;
+            row[x * 3 + 2] = r;
+        }
+    }
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    ofs.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    return ofs.good();
+}
+
+// Valid minimal 1x1 baseline JFIF grayscale JPEG (ITU-T T.81)
+bool writeMinimalJpeg(const std::filesystem::path &path) {
+    static const uint8_t kJpeg1x1[] = {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+        0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08,
+        0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0A, 0x0C, 0x14, 0x0D, 0x0C, 0x0B, 0x0B, 0x0C, 0x19, 0x12,
+        0x13, 0x0F, 0x14, 0x1D, 0x1A, 0x1F, 0x1E, 0x1D, 0x1A, 0x1C, 0x1C, 0x20, 0x24, 0x2E, 0x27, 0x20,
+        0x22, 0x2C, 0x23, 0x1C, 0x1C, 0x28, 0x37, 0x29, 0x2C, 0x30, 0x31, 0x34, 0x34, 0x34, 0x1F, 0x27,
+        0x39, 0x3D, 0x38, 0x32, 0x3C, 0x2E, 0x33, 0x34, 0x32, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01,
+        0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xFF, 0xC4, 0x00, 0x14,
+        0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xD2, 0xCF, 0x20, 0xFF,
+        0xD9
+    };
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    ofs.write(reinterpret_cast<const char *>(kJpeg1x1), sizeof(kJpeg1x1));
+    return ofs.good();
+}
+
+} // namespace
+
+// G1: Canvas 2D vector primitives pixel readback + OnPaint exception safety
+LAB_TEST("graphics/canvas_2d_and_onpaint_exception", ctx) {
+    // Declare callback-captured state BEFORE Owned<Form> so unwind cannot UAF
+    int exCaught = 0;
+    bool shouldThrow = true;
+    int goodPaints = 0;
+    std::vector<int32_t> denseWave;
+    denseWave.reserve(5000 * 2);
+    for (int i = 0; i < 5000; ++i) {
+        int32_t x = 20 + (i * 360) / 5000;
+        int32_t y = 210 + static_cast<int32_t>(std::sin(i * 0.05) * 18.0);
+        denseWave.push_back(x);
+        denseWave.push_back(y);
+    }
+    lab::ExceptionHandlerGuard exGuard([&](const std::exception &) { ++exCaught; });
+
+    auto form = laz::Form::createStandalone();
+    form->name("G1CanvasForm")
+        .caption("G1 Canvas")
+        .borderStyle("bsNone")
+        .setStr("Position", "poDesigned")
+        .bounds(40, 40, 400, 300)
+        .clientSize(400, 300);
+    ctx.attachForm(form->raw());
+
+    auto pb = form->add<laz::PaintBox>().name("Pb2D").align(LAZ_AL_CLIENT);
+
+    pb.onPaint([&]() {
+        auto c = pb.canvas();
+        if (shouldThrow) {
+            c.brush(0xFFFFFF, 0).pen(0xFFFFFF, 1, 0).rectangle(0, 0, 400, 300);
+            throw std::runtime_error("intentional G1 OnPaint failure");
+        }
+        ++goodPaints;
+        // White background
+        c.brush(0xFFFFFF, 0).pen(0xFFFFFF, 1, 0).rectangle(0, 0, 400, 300);
+        // Red filled rectangle (LCL TColor = 0x00BBGGRR -> red = 0x0000DC)
+        c.brush(0x0000DC, 0).pen(0x0000DC, 2, 0).rectangle(20, 20, 140, 120);
+        // Green filled ellipse
+        c.brush(0x20C820, 0).pen(0x20C820, 2, 0).ellipse(180, 20, 300, 120);
+        // Thick blue horizontal line via moveTo / lineTo (0xE04010 -> R=16,G=64,B=224)
+        c.pen(0xE04010, 8, 0).moveTo(20, 155).lineTo(380, 155);
+
+        // Edge polyline calls: 0 points & 1 point must not crash
+        int32_t singlePt[2] = {10, 10};
+        LAZ_INVOKE(laz_canvas_polyline, c.raw(), nullptr, 0, 0);
+        LAZ_INVOKE(laz_canvas_polyline, c.raw(), singlePt, 1, 0);
+
+        // Closed triangle polygon
+        std::vector<int32_t> tri = {330, 30, 385, 115, 315, 115};
+        c.brush(0xE09010, 0).pen(0x804000, 2, 0).polygon(tri);
+
+        // 5,000-point open polyline
+        c.pen(0x202020, 1, 0).polyline(denseWave);
+
+        // ASCII + CJK textOut
+        c.brush(0xFFFFFF, 1 /* bsClear */)
+         .font("Sans", 11, 0x000000, true)
+         .textOut(20, 250, "Canvas 2D OK / 图形渲染测试");
+    });
+
+    form->show();
+    pb.repaint();
+    lab::LabDriver::yield(6, 6);
+    LAB_CHECK(ctx, exCaught >= 1, "OnPaint exception should be caught by exception firewall");
+
+    // Recover cleanly: next paint must draw without leaked DC/QPainter/Cairo context
+    shouldThrow = false;
+    pb.invalidate();
+    pb.repaint();
+    lab::LabDriver::yield(8, 8);
+    LAB_CHECK(ctx, goodPaints >= 1, "OnPaint should recover cleanly after exception");
+
+    std::string pngPath = ctx.artifactPath("g1_canvas_2d.png");
+    bool pixelsVerified = false;
+    if (laz::inspect::capturePng(*form, pngPath)) {
+        lab::pixel::RgbaImage img;
+        std::string err;
+        LAB_CHECK(ctx, lab::pixel::decodePngFile(pngPath, img, err), "decode G1 PNG: " + err);
+        double sx = 1.0, sy = 1.0;
+        if (lab::pixel::computeCaptureScale(img, 400, 300, sx, sy)) {
+            auto redSample  = lab::pixel::sampleScaledRegionRgb(img, sx, sy, 50, 50, 60, 40);
+            auto grnSample  = lab::pixel::sampleScaledRegionRgb(img, sx, sy, 220, 50, 40, 40);
+            auto bgSample   = lab::pixel::sampleScaledRegionRgb(img, sx, sy, 148, 40, 24, 40);
+            auto lineSample = lab::pixel::sampleScaledRegionRgb(img, sx, sy, 120, 153, 160, 4);
+            LAB_CHECK(ctx, redSample.r > 180.0 && redSample.g < 60.0 && redSample.b < 60.0,
+                      "G1 red rectangle RGB mismatch: (" + std::to_string(int(redSample.r)) + "," +
+                      std::to_string(int(redSample.g)) + "," + std::to_string(int(redSample.b)) + ")");
+            LAB_CHECK(ctx, grnSample.g > 160.0 && grnSample.r < 80.0 && grnSample.b < 80.0,
+                      "G1 green ellipse RGB mismatch: (" + std::to_string(int(grnSample.r)) + "," +
+                      std::to_string(int(grnSample.g)) + "," + std::to_string(int(grnSample.b)) + ")");
+            LAB_CHECK(ctx, bgSample.r > 220.0 && bgSample.g > 220.0 && bgSample.b > 220.0,
+                      "G1 white background mismatch");
+            LAB_CHECK(ctx, lineSample.b > 170.0 && lineSample.r < 70.0,
+                      "G1 blue line RGB mismatch: (" + std::to_string(int(lineSample.r)) + "," +
+                      std::to_string(int(lineSample.g)) + "," + std::to_string(int(lineSample.b)) + ")");
+            pixelsVerified = true;
+        }
+    }
+    ctx.noteMetric("exCaught=" + std::to_string(exCaught) + " paints=" + std::to_string(goodPaints) +
+                   " pixels=" + (pixelsVerified ? "ok" : "headless_skip"));
+
+    form->hide();
+    ctx.clearForensics();
+}
+
+// G2: blitRgba odd dimensions, non-compact padded stride_bytes, clipping & invalid bounds protection
+LAB_TEST("graphics/blit_rgba_stride_clip_and_bounds", ctx) {
+    // Declare callback-captured buffers & flags BEFORE Owned<Form>
+    constexpr int kW = 101;
+    constexpr int kH = 73;
+    constexpr int kPad = 37;
+    constexpr int kStride = kW * 4 + kPad; // 441 bytes (unaligned & poisoned tail)
+    std::vector<uint8_t> buf(static_cast<size_t>(kStride) * static_cast<size_t>(kH), 0xAA);
+    for (int y = 0; y < kH; ++y) {
+        uint8_t *row = buf.data() + static_cast<size_t>(y) * static_cast<size_t>(kStride);
+        for (int x = 0; x < kW; ++x) {
+            if (x < kW / 2) {
+                row[x * 4 + 0] = 225; row[x * 4 + 1] = 25; row[x * 4 + 2] = 35; row[x * 4 + 3] = 255;
+            } else {
+                row[x * 4 + 0] = 25; row[x * 4 + 1] = 70; row[x * 4 + 2] = 225; row[x * 4 + 3] = 255;
+            }
+        }
+    }
+
+    bool mainBlitOk = false;
+    bool negClipOk = false;
+    bool rightClipOk = false;
+    bool zeroRejected = false;
+    bool nullRejected = false;
+    bool hugeRejected = false;
+
+    auto form = laz::Form::createStandalone();
+    form->name("G2BlitForm")
+        .caption("G2 Blit")
+        .borderStyle("bsNone")
+        .setStr("Position", "poDesigned")
+        .bounds(40, 40, 320, 220)
+        .clientSize(320, 220);
+    ctx.attachForm(form->raw());
+
+    auto pb = form->add<laz::PaintBox>().name("PbBlit").align(LAZ_AL_CLIENT);
+
+    pb.onPaint([&]() {
+        auto c = pb.canvas();
+        c.brush(0xFFFFFF, 0).pen(0xFFFFFF, 1, 0).rectangle(0, 0, 320, 220);
+
+        mainBlitOk = c.blitRgba(60, 50, kW, kH, buf.data(), kStride);
+        // Negative origin & right/bottom edge clipping must not crash
+        negClipOk = c.blitRgba(-25, -15, kW, kH, buf.data(), kStride);
+        rightClipOk = c.blitRgba(270, 175, kW, kH, buf.data(), kStride);
+
+        // Edge/invalid arguments must fail gracefully
+        zeroRejected = !c.blitRgba(0, 0, 0, 0, buf.data(), 0) &&
+                       !c.blitRgba(0, 0, -5, 10, buf.data(), 0);
+        nullRejected = !c.blitRgba(0, 0, 16, 16, nullptr, 64);
+        hugeRejected = !c.blitRgba(0, 0, 1000000, 1000000, nullptr, 0);
+    });
+
+    form->show();
+    pb.repaint();
+    lab::LabDriver::yield(8, 8);
+
+    LAB_CHECK(ctx, mainBlitOk, "odd-size non-compact stride blitRgba must succeed");
+    LAB_CHECK(ctx, negClipOk && rightClipOk, "clipped blitRgba at negative/edge coordinates must succeed");
+    LAB_CHECK(ctx, zeroRejected && nullRejected && hugeRejected, "invalid blitRgba inputs must be rejected");
+
+    std::string pngPath = ctx.artifactPath("g2_blit_stride.png");
+    bool pixelsVerified = false;
+    if (laz::inspect::capturePng(*form, pngPath)) {
+        lab::pixel::RgbaImage img;
+        std::string err;
+        LAB_CHECK(ctx, lab::pixel::decodePngFile(pngPath, img, err), "decode G2 PNG: " + err);
+        double sx = 1.0, sy = 1.0;
+        if (lab::pixel::computeCaptureScale(img, 320, 220, sx, sy)) {
+            auto leftHalf  = lab::pixel::sampleScaledRegionRgb(img, sx, sy, 70, 62, 30, 48);
+            auto rightHalf = lab::pixel::sampleScaledRegionRgb(img, sx, sy, 120, 62, 30, 48);
+            LAB_CHECK(ctx, leftHalf.r > 200.0 && leftHalf.g < 50.0 && leftHalf.b < 60.0,
+                      "G2 padded-stride left half not red: (" + std::to_string(int(leftHalf.r)) + "," +
+                      std::to_string(int(leftHalf.g)) + "," + std::to_string(int(leftHalf.b)) + ")");
+            LAB_CHECK(ctx, rightHalf.b > 200.0 && rightHalf.r < 50.0 && rightHalf.g < 95.0,
+                      "G2 padded-stride right half not blue: (" + std::to_string(int(rightHalf.r)) + "," +
+                      std::to_string(int(rightHalf.g)) + "," + std::to_string(int(rightHalf.b)) + ")");
+            pixelsVerified = true;
+        }
+    }
+    ctx.noteMetric(std::string("odd=101x73 stride=441 pixels=") + (pixelsVerified ? "ok" : "headless_skip"));
+
+    form->hide();
+    ctx.clearForensics();
+}
+
+// G3: TImage loading PNG/BMP/JPG under CJK+spaces path + Stretch/Proportional/Center + error paths
+LAB_TEST("graphics/image_formats_and_error_paths", ctx) {
+    // RAII temp dir declared BEFORE Owned<Form>
+    lab::TempDirGuard tmpDir("lazcpp_lab_图像 测试_g3");
+
+    lab::pixel::RgbaImage orange;
+    orange.width = 64;
+    orange.height = 64;
+    orange.rgba.resize(64u * 64u * 4u);
+    for (size_t i = 0; i < orange.rgba.size(); i += 4) {
+        orange.rgba[i + 0] = 230;
+        orange.rgba[i + 1] = 115;
+        orange.rgba[i + 2] = 20;
+        orange.rgba[i + 3] = 255;
+    }
+    auto pngFile   = tmpDir.child("样本_orange.png");
+    auto bmpFile   = tmpDir.child("样本_teal.bmp");
+    auto jpgFile   = tmpDir.child("样本_tiny.jpg");
+    auto badFile   = tmpDir.child("损坏_corrupt.png");
+    auto emptyFile = tmpDir.child("empty.png");
+
+    {
+        std::string tmpAscii = ctx.artifactPath("g3_src_orange.png");
+        LAB_CHECK(ctx, lab::pixel::encodePngFile(tmpAscii, orange), "encode test PNG");
+        std::error_code ec;
+        std::filesystem::copy_file(tmpAscii, pngFile, std::filesystem::copy_options::overwrite_existing, ec);
+        LAB_CHECK(ctx, !ec, "copy PNG to CJK path");
+    }
+    LAB_CHECK(ctx, writeSolidBmp24(bmpFile, 64, 64, 20, 185, 195), "write test BMP");
+    LAB_CHECK(ctx, writeMinimalJpeg(jpgFile), "write test JPG");
+    {
+        std::ofstream bf(badFile, std::ios::binary | std::ios::trunc);
+        bf << "NOT_A_VALID_PNG_PAYLOAD_0123456789";
+        std::ofstream ef(emptyFile, std::ios::binary | std::ios::trunc);
+    }
+
+    auto form = laz::Form::createStandalone();
+    form->name("G3ImageForm")
+        .caption("G3 Image")
+        .borderStyle("bsNone")
+        .setStr("Position", "poDesigned")
+        .bounds(40, 40, 260, 200)
+        .clientSize(260, 200);
+    ctx.attachForm(form->raw());
+
+    auto img = form->add<laz::Image>().name("ImgBox").bounds(20, 20, 200, 140);
+    img.stretch(true).proportional(true).setBool("Center", true);
+    form->show();
+    lab::LabDriver::yield(4, 4);
+
+    // Load PNG from CJK+spaces path
+    bool pngOk = img.loadFromFile(lab::toUtf8(pngFile));
+    LAB_CHECK(ctx, pngOk, "TImage load PNG from CJK+spaces path failed: " + ctx.runtime().lastErrorMessage());
+    img.repaint();
+    lab::LabDriver::yield(6, 6);
+
+    bool pixelChecked = false;
+    std::string capPng = ctx.artifactPath("g3_image_png.png");
+    if (laz::inspect::capturePng(*form, capPng)) {
+        lab::pixel::RgbaImage dec;
+        std::string err;
+        LAB_CHECK(ctx, lab::pixel::decodePngFile(capPng, dec, err), "decode G3 PNG cap: " + err);
+        double sx = 1.0, sy = 1.0;
+        if (lab::pixel::computeCaptureScale(dec, 260, 200, sx, sy)) {
+            auto c = lab::pixel::sampleScaledRegionRgb(dec, sx, sy, 90, 60, 60, 60);
+            LAB_CHECK(ctx, c.r > 200.0 && c.g > 85.0 && c.g < 145.0 && c.b < 50.0,
+                      "G3 PNG rendered RGB mismatch: (" + std::to_string(int(c.r)) + "," +
+                      std::to_string(int(c.g)) + "," + std::to_string(int(c.b)) + ")");
+            pixelChecked = true;
+        }
+    }
+
+    // Load BMP from CJK+spaces path
+    bool bmpOk = img.loadFromFile(lab::toUtf8(bmpFile));
+    LAB_CHECK(ctx, bmpOk, "TImage load BMP from CJK+spaces path failed: " + ctx.runtime().lastErrorMessage());
+    img.repaint();
+    lab::LabDriver::yield(6, 6);
+
+    std::string capBmp = ctx.artifactPath("g3_image_bmp.png");
+    if (pixelChecked && laz::inspect::capturePng(*form, capBmp)) {
+        lab::pixel::RgbaImage dec;
+        std::string err;
+        LAB_CHECK(ctx, lab::pixel::decodePngFile(capBmp, dec, err), "decode G3 BMP cap: " + err);
+        double sx = 1.0, sy = 1.0;
+        if (lab::pixel::computeCaptureScale(dec, 260, 200, sx, sy)) {
+            auto c = lab::pixel::sampleScaledRegionRgb(dec, sx, sy, 90, 60, 60, 60);
+            LAB_CHECK(ctx, c.r < 55.0 && c.g > 155.0 && c.b > 165.0,
+                      "G3 BMP rendered RGB mismatch: (" + std::to_string(int(c.r)) + "," +
+                      std::to_string(int(c.g)) + "," + std::to_string(int(c.b)) + ")");
+        }
+    }
+
+    // Load JPG from CJK+spaces path & toggle Stretch/Proportional/Center
+    bool jpgOk = img.loadFromFile(lab::toUtf8(jpgFile));
+    LAB_CHECK(ctx, jpgOk, "TImage load JPG from CJK+spaces path failed: " + ctx.runtime().lastErrorMessage());
+    img.stretch(false).proportional(false).setBool("Center", false);
+    img.repaint();
+    lab::LabDriver::yield(3, 3);
+
+    // Negative paths: corrupt, empty (regression sentinel for LAB-11), missing (CJK)
+    LAB_CHECK(ctx, !img.loadFromFile(lab::toUtf8(badFile)), "corrupt PNG must fail cleanly");
+    LAB_CHECK(ctx, !img.loadFromFile(lab::toUtf8(emptyFile)), "empty file must fail cleanly (LAB-11)");
+    LAB_CHECK(ctx, !img.loadFromFile(lab::toUtf8(tmpDir.child("不存在的文件.png"))),
+              "missing CJK file must fail cleanly");
+
+    ctx.noteMetric(std::string("png=ok bmp=ok jpg=ok neg=3/3 pixels=") + (pixelChecked ? "ok" : "skip"));
+    form->hide();
+    ctx.clearForensics();
+}
+
+// G4: HiDPI scaling & Windows dynamic WM_DPICHANGED (96 -> 144 -> 192 -> 96)
+LAB_TEST("graphics/hidpi_dynamic_dpi_change", ctx) {
+    auto form = laz::Form::createStandalone();
+    form->name("G4DpiForm")
+        .caption("G4 HiDPI")
+        .setStr("Position", "poDesigned")
+        .setBool("Scaled", true)
+        .bounds(60, 60, 540, 360)
+        .clientSize(540, 360);
+    ctx.attachForm(form->raw());
+
+    auto tb = form->add<laz::ToolBar>().name("TbDpi").align(LAZ_AL_TOP).height(32).showCaptions(true);
+    tb.addButton("Action");
+    auto sb = form->add<laz::StatusBar>().name("SbDpi");
+    sb.addPanel("DPI Ready", 180);
+
+    auto pages = form->add<laz::PageControl>().name("PcDpi").align(LAZ_AL_CLIENT);
+    auto tab = pages.addTab("Main");
+    tab.add<laz::Label>("Scale Check").name("LblDpi").autoSize(false).bounds(12, 16, 120, 22);
+    tab.add<laz::Edit>("Sample Text").name("EdDpi").bounds(140, 12, 200, 26);
+    tab.add<laz::Button>("OK").name("BtnDpi").bounds(356, 12, 90, 28);
+    auto grid = tab.add<laz::StringGrid>(3, 4).name("GrdDpi").bounds(12, 56, 440, 160);
+    grid.cell(0, 0, "ColA").cell(1, 0, "ColB").cell(0, 1, "100").cell(1, 1, "200");
+
+    form->show();
+    lab::LabDriver::yield(6, 6);
+
+    int64_t initialPpi = form->getInt("PixelsPerInch");
+    int64_t designPpi = form->getInt("DesignTimePPI");
+    LAB_CHECK(ctx, initialPpi >= 72 && designPpi >= 72,
+              "unexpected DPI values: ppi=" + std::to_string(initialPpi) + " design=" + std::to_string(designPpi));
+
+#ifdef _WIN32
+    HWND hwnd = reinterpret_cast<HWND>(form->hwnd());
+    LAB_CHECK(ctx, hwnd != nullptr, "form HWND must be non-null");
+
+    RECT baseRc{};
+    GetWindowRect(hwnd, &baseRc);
+    const double baseW = static_cast<double>(baseRc.right - baseRc.left);
+    const double baseH = static_cast<double>(baseRc.bottom - baseRc.top);
+    const double baseDpi = static_cast<double>(initialPpi > 0 ? initialPpi : 96);
+
+    // Exercise WM_DPICHANGED in both Light and Dark modes: base -> 144 -> 192 -> 144 -> base
+    auto resBefore = lab::sampleResources();
+    const WORD dpiSteps[4] = {144, 192, 144, static_cast<WORD>(baseDpi)};
+    for (int themePass = 0; themePass < 2; ++themePass) {
+        form->applyDarkTheme(themePass == 1);
+        lab::LabDriver::yield(3, 4);
+        for (WORD targetDpi : dpiSteps) {
+            RECT rc{};
+            GetWindowRect(hwnd, &rc);
+            double scale = static_cast<double>(targetDpi) / baseDpi;
+            RECT suggested = rc;
+            suggested.right = suggested.left + static_cast<LONG>(std::lround(baseW * scale));
+            suggested.bottom = suggested.top + static_cast<LONG>(std::lround(baseH * scale));
+            SendMessageW(hwnd, 0x02E0 /* WM_DPICHANGED */,
+                         MAKEWPARAM(targetDpi, targetDpi),
+                         reinterpret_cast<LPARAM>(&suggested));
+            lab::LabDriver::yield(3, 4);
+        }
+        auto repPass = laz::inspect::checkLayout(*form);
+        LAB_CHECK(ctx, repPass.ok(), "layout broken after WM_DPICHANGED pass " +
+                  std::to_string(themePass) + ":\n" + repPass.toText());
+    }
+    form->applyDarkTheme(false);
+    form->clientSize(540, 360);
+    lab::LabDriver::yield(6, 6);
+
+    auto resAfter = lab::sampleResources();
+    auto rep = laz::inspect::checkLayout(*form);
+    LAB_CHECK(ctx, rep.ok(), "layout broken after WM_DPICHANGED storm:\n" + rep.toText());
+    LAB_CHECK(ctx, resAfter.gdi - resBefore.gdi <= 12,
+              "excessive GDI growth across WM_DPICHANGED: " + std::to_string(resBefore.gdi) +
+              " -> " + std::to_string(resAfter.gdi));
+    ctx.noteMetric("ppi=" + std::to_string(initialPpi) + " wm_dpichanged=8x(light+dark) gdiDelta=" +
+                   std::to_string(resAfter.gdi - resBefore.gdi));
+#else
+    auto rep = laz::inspect::checkLayout(*form);
+    LAB_CHECK(ctx, rep.ok(), "layout issues at DPI=" + std::to_string(initialPpi) + ":\n" + rep.toText());
+    ctx.noteMetric("ppi=" + std::to_string(initialPpi) + " designPpi=" + std::to_string(designPpi) + " issues=0");
+#endif
+
+    form->hide();
+    ctx.clearForensics();
+}

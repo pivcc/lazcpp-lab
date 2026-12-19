@@ -664,6 +664,29 @@ inline RgbMean sampleRegionRgb(const RgbaImage &img, int rx, int ry, int rw, int
     return m;
 }
 
+// Validates that a captured screenshot matches the expected logical window aspect/scale
+// (guards against macOS headless full-screen fallback and computes HiDPI scale factors).
+inline bool computeCaptureScale(const RgbaImage &img, int expectedW, int expectedH,
+                                double &outSx, double &outSy) noexcept {
+    if (!img.valid() || expectedW <= 0 || expectedH <= 0) return false;
+    double sx = static_cast<double>(img.width) / static_cast<double>(expectedW);
+    double sy = static_cast<double>(img.height) / static_cast<double>(expectedH);
+    if (sx < 0.75 || sy < 0.75 || sx > 4.25 || sy > 4.25) return false;
+    if (std::fabs(sx - sy) > 0.18) return false;
+    outSx = sx;
+    outSy = sy;
+    return true;
+}
+
+inline RgbMean sampleScaledRegionRgb(const RgbaImage &img, double sx, double sy,
+                                     int rx, int ry, int rw, int rh) {
+    return sampleRegionRgb(img,
+                           static_cast<int>(std::lround(rx * sx)),
+                           static_cast<int>(std::lround(ry * sy)),
+                           std::max(1, static_cast<int>(std::lround(rw * sx))),
+                           std::max(1, static_cast<int>(std::lround(rh * sy))));
+}
+
 } // namespace pixel
 } // namespace lab
 
