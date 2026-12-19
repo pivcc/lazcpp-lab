@@ -232,6 +232,7 @@ def main() -> int:
     for cname, label in [
         ("compat_multi_tu", "compat/BC1_multi_tu_odr"),
         ("compat_strict_warnings", "compat/BC2_strict_warnings"),
+        ("compat_cpp11_consumer", "compat/BC3_cpp11_consumer"),
         ("compat_cpp20_consumer", "compat/BC3_cpp20_consumer"),
         ("compat_ex3_all_widgets", "exhaustive_rtti/EX3_all_widgets_compile"),
     ]:

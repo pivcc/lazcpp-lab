@@ -208,6 +208,26 @@ else()
     target_compile_options(compat_c11_consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 
+# BC3: Strict ISO C++11 consumer check (locks B-10 SDK header compatibility)
+add_executable(compat_cpp11_consumer
+    src/compat_checks/cpp11_consumer.cpp
+)
+set_target_properties(compat_cpp11_consumer PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+_lab_configure_helper_exe(compat_cpp11_consumer)
+if(NOT LAZCPP_LINK_MODE STREQUAL "embedded")
+    target_compile_definitions(compat_cpp11_consumer PRIVATE LAZCPP_LAB_CPP11_STUB_EMBED=1)
+endif()
+if(MSVC)
+    # MSVC's lowest /std switch is /std:c++14; strict ISO C++11 syntax is enforced on GCC/Clang.
+    target_compile_options(compat_cpp11_consumer PRIVATE /std:c++14 /permissive- /Zc:__cplusplus /W4 /WX)
+else()
+    target_compile_options(compat_cpp11_consumer PRIVATE -Wall -Wextra -pedantic-errors -Werror)
+endif()
+
 # BC3: C++20 consumer check
 add_executable(compat_cpp20_consumer
     src/compat_checks/cpp20_consumer.cpp

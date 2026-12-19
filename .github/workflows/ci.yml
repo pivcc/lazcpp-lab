@@ -96,7 +96,7 @@ jobs:
             $dllArg = @("--dll", $dllPath)
           }
           .\build\Release\lab_bundle_smoke.exe @dllArg --inspect out\bundle_smoke.png
-          python scripts\run-lab.py --bin-dir build\Release --link-mode "${{ matrix.mode }}" --dll "$dllPath" --cov-dir "$covDir" --skip-main --report-json out\probes_report.json --junit out\probes_junit.xml
+          python scripts\run-lab.py --bin-dir build\Release --link-mode "${{ matrix.mode }}" --dll "$dllPath" --cov-dir "$covDir" --skip-main --include-unicode-dll-probe --report-json out\probes_report.json --junit out\probes_junit.xml
           $mainRc = 0
           try {
             .\build\Release\lazcpp_lab.exe @dllArg --cycles $cycles --artifacts out --report-json out\report.json --junit out\junit.xml
@@ -175,11 +175,12 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release `
             -DLAZCPP_LINK_MODE=embedded `
             -DCMAKE_PREFIX_PATH="$sdkDir"
-          & $cmakeExe --build build-mingw --target lab_bundle_smoke lazcpp_lab compat_strict_warnings compat_c11_consumer
+          & $cmakeExe --build build-mingw --target lab_bundle_smoke lazcpp_lab compat_strict_warnings compat_cpp11_consumer compat_c11_consumer
           if (Test-Path build-mingw\lazcpp.dll) { throw "Unexpected lazcpp.dll beside MinGW embedded exe" }
           New-Item -ItemType Directory -Force -Path out | Out-Null
           .\build-mingw\lab_bundle_smoke.exe --inspect out\mingw_smoke.png
           .\build-mingw\compat_strict_warnings.exe
+          .\build-mingw\compat_cpp11_consumer.exe
           .\build-mingw\compat_c11_consumer.exe
           .\build-mingw\lazcpp_lab.exe --filter "contracts/*,abi/*,state_edges/*" --artifacts out --report-json out\mingw_report.json
 
@@ -542,7 +543,7 @@ jobs:
         run: |
           env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb QT_SCALE_FACTOR=1.5 GDK_BACKEND=x11 GDK_SCALE=2 \
             xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 144" \
-            ./build/lazcpp_lab --filter "graphics/hidpi*,lfm/*"
+            ./build/lazcpp_lab --filter "graphics/hidpi*,graphics/canvas_2d*,graphics/blit_rgba*,lfm/*"
           env -u WAYLAND_DISPLAY GTK_THEME=Adwaita:dark QT_STYLE_OVERRIDE=Fusion GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb \
             xvfb-run -a -s "-screen 0 1280x960x24" \
             ./build/lazcpp_lab --filter "contracts/*,lfm/*"
