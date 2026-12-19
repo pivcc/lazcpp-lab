@@ -759,7 +759,7 @@ jobs:
           - runner: ubuntu-22.04
             arch: x64
             ws: qt5
-            pkgs: libqt5pas1 xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
+            pkgs: libqt5pas-dev xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
             env_vars: "GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb"
           - runner: ubuntu-24.04
             arch: x64
@@ -769,25 +769,56 @@ jobs:
           - runner: ubuntu-22.04
             arch: x64
             ws: gtk3
-            pkgs: libgtk-3-0 libharfbuzz-gobject0 xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
+            pkgs: libgtk-3-dev libharfbuzz-dev libharfbuzz-gobject0 xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
             env_vars: "GDK_BACKEND=x11"
           - runner: ubuntu-22.04
             arch: x64
             ws: gtk2
-            pkgs: libgtk2.0-0 xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
+            pkgs: libgtk2.0-dev xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
             env_vars: "GDK_BACKEND=x11"
           - runner: ubuntu-24.04-arm
             arch: arm64
             ws: qt5
-            pkgs: libqt5pas1 xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
+            pkgs: libqt5pas-dev xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
             env_vars: "GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb"
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install runtime deps
+      - name: Cache built libQt6Pas (qt6)
+        if: matrix.ws == 'qt6'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/lazcpp-qt6pas
+          key: qt6pas-${{ matrix.runner }}-${{ matrix.arch }}-v1
+
+      - name: Install runtime and link dev deps
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake ${{ matrix.pkgs }}
+
+      - name: Install or build libQt6Pas dev lib (qt6)
+        if: matrix.ws == 'qt6'
+        run: |
+          set -euo pipefail
+          if apt-cache show libqt6pas-dev >/dev/null 2>&1; then
+            sudo apt-get install -y libqt6pas-dev
+          else
+            sudo apt-get install -y build-essential lazarus-src qt6-base-dev libqt6opengl6-dev qmake6
+            CACHE_DIR="$HOME/.cache/lazcpp-qt6pas"
+            mkdir -p "$CACHE_DIR"
+            if [[ ! -f "$CACHE_DIR/libQt6Pas.so.6" || ! -e "$CACHE_DIR/libQt6Pas.so" ]]; then
+              QT6_PRO="$(find /usr/lib/lazarus -name Qt6Pas.pro | sed -n '1p')"
+              test -f "$QT6_PRO"
+              QT6_DIR="$(dirname "$QT6_PRO")"
+              sudo chown -R "$(id -u):$(id -g)" "$QT6_DIR"
+              (cd "$QT6_DIR" && qmake6 Qt6Pas.pro && make -j"$(nproc)" && sudo make install)
+              cp -a /usr/lib/*-linux-gnu/libQt6Pas.so* "$CACHE_DIR/" 2>/dev/null || cp -a /usr/local/lib/libQt6Pas.so* "$CACHE_DIR/"
+            else
+              sudo cp -a "$CACHE_DIR"/libQt6Pas.so* /usr/local/lib/
+            fi
+            sudo ldconfig
+          fi
+          ldconfig -p | grep -i libQt6Pas
 
       - name: Download lazcpp SDK, build static & verify
         run: |
