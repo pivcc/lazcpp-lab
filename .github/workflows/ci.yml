@@ -69,18 +69,19 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if (Test-Path build\Release\lazcpp.dll) { throw "Unexpected lazcpp.dll beside ${{ matrix.mode }} exe" }
 
-      - name: Run lab_bundle_smoke & lazcpp_lab
+      - name: Run lab_bundle_smoke, Phase 4A probes/compat & lazcpp_lab
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $cycles = "${{ inputs.cycles || '20' }}"
+          $dllPath = (Resolve-Path "sdk/${{ matrix.dll_rel }}").Path
           $dllArg = @()
           if ("${{ matrix.mode }}" -eq "dynamic") {
-            $dllPath = (Resolve-Path "sdk/${{ matrix.dll_rel }}").Path
             $dllArg = @("--dll", $dllPath)
           }
           .\build\Release\lab_bundle_smoke.exe @dllArg --inspect out\bundle_smoke.png
+          python scripts\run-lab.py --bin-dir build\Release --link-mode "${{ matrix.mode }}" --dll "$dllPath" --skip-main --report-json out\probes_report.json --junit out\probes_junit.xml
           .\build\Release\lazcpp_lab.exe @dllArg --cycles $cycles --artifacts out --report-json out\report.json --junit out\junit.xml
 
       - name: Upload artifacts & forensics
@@ -146,11 +147,18 @@ jobs:
         run: |
           test ! -e build/liblazcpp.so
 
-      - name: Run lab_bundle_smoke & lazcpp_lab under Xvfb
+      - name: Run lab_bundle_smoke, Phase 4A probes/compat & lazcpp_lab under Xvfb
         run: |
           CYCLES="${{ inputs.cycles || '20' }}"
+          DLL_ARGS=()
+          if [[ "${{ matrix.mode }}" != "embedded" ]]; then
+            DLL_ARGS=(--dll "$PWD/sdk/linux-x64/liblazcpp.so")
+          fi
           env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
             ./build/lab_bundle_smoke --inspect out/bundle_smoke.png
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
+            python3 scripts/run-lab.py --bin-dir build --link-mode "${{ matrix.mode }}" "${DLL_ARGS[@]}" --skip-main \
+            --report-json out/probes_report.json --junit out/probes_junit.xml
           env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
             ./build/lazcpp_lab --cycles "$CYCLES" --artifacts out --report-json out/report.json --junit out/junit.xml
 
@@ -184,16 +192,20 @@ jobs:
             -DCMAKE_PREFIX_PATH="$PWD/sdk"
           cmake --build build
 
-      - name: Verify .app Bundle Layout (Info.plist / Frameworks / Icon)
+      - name: Verify .app Bundle Layout & Codesign (Info.plist / Frameworks / Icon)
         run: |
           test -f build/lab_bundle_smoke.app/Contents/Info.plist
           test -f build/lab_bundle_smoke.app/Contents/Frameworks/liblazcpp.dylib
           test -f build/lab_bundle_smoke.app/Contents/Resources/lab.icns
+          codesign --force --deep --sign - build/lab_bundle_smoke.app
+          codesign --verify --deep --strict build/lab_bundle_smoke.app
           ./build/lab_bundle_smoke.app/Contents/MacOS/lab_bundle_smoke --inspect-optional out/bundle_smoke.png
 
-      - name: Run lazcpp_lab
+      - name: Run Phase 4A probes/compat & lazcpp_lab
         run: |
           CYCLES="${{ inputs.cycles || '20' }}"
+          python3 scripts/run-lab.py --bin-dir build --link-mode import --dll "$PWD/sdk/macos-arm64/liblazcpp.dylib" --skip-main \
+            --report-json out/probes_report.json --junit out/probes_junit.xml
           ./build/lazcpp_lab --cycles "$CYCLES" --artifacts out --report-json out/report.json --junit out/junit.xml
 
       - name: Upload artifacts & forensics
@@ -203,3 +215,64 @@ jobs:
           name: lab-macos-arm64
           path: out/
           if-no-files-found: ignore
+
+  abi-backward-compat:
+    name: ABI v1 Backward Compat (v1.1.0 bin -> ${{ inputs.lazcpp_tag || 'v1.2.0' }} lib, ${{ matrix.os_label }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_label: win64
+            runner: windows-latest
+          - os_label: linux-qt5
+            runner: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Win64 compile against v1.1.0, run against target DLL
+        if: matrix.os_label == 'win64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $newTag = "${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-win64-win32.zip" -OutFile old.zip
+          Expand-Archive -Path old.zip -DestinationPath sdk-old -Force
+          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$newTag/lazcpp-$newTag-win64-win32.zip" -OutFile new.zip
+          Expand-Archive -Path new.zip -DestinationPath sdk-new -Force
+
+          $oldSdk = (Resolve-Path sdk-old).Path
+          cmake -S . -B build-abi -A x64 -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$oldSdk"
+          cmake --build build-abi --config Release --target lab_bundle_smoke compat_c11_consumer
+
+          # Hot-swap v1.1.0 DLL with target newer DLL without recompiling
+          Copy-Item -Force sdk-new\x64\lazcpp.dll build-abi\Release\lazcpp.dll
+          $out1 = .\build-abi\Release\compat_c11_consumer.exe | Out-String
+          $out2 = .\build-abi\Release\lab_bundle_smoke.exe | Out-String
+          Write-Host $out1
+          Write-Host $out2
+          if ($out1 -notmatch "lazcpp (1\.([2-9]|[1-9][0-9]+)|[2-9]\.)") { throw "Expected newer runtime version, got: $out1" }
+
+      - name: Linux Qt5 compile against v1.1.0, run against target .so
+        if: matrix.os_label == 'linux-qt5'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake libqt5pas1 xvfb xauth
+          NEW_TAG="${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          mkdir -p sdk-old sdk-new
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-linux-x64-qt5.tar.gz" | tar -xz --strip-components=1 -C sdk-old
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${NEW_TAG}/lazcpp-${NEW_TAG}-linux-x64-qt5.tar.gz" | tar -xz --strip-components=1 -C sdk-new
+
+          cmake -S . -B build-abi -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$PWD/sdk-old"
+          cmake --build build-abi --target lab_bundle_smoke compat_c11_consumer
+
+          # Hot-swap v1.1.0 .so with target newer .so and remove sdk-old to prevent any RPATH fallback
+          cp -f sdk-new/linux-x64/liblazcpp.so build-abi/liblazcpp.so
+          rm -rf sdk-old
+          OUT1="$(env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb xvfb-run -a -s '-screen 0 1280x800x24' ./build-abi/compat_c11_consumer)"
+          OUT2="$(env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb xvfb-run -a -s '-screen 0 1280x800x24' ./build-abi/lab_bundle_smoke)"
+          echo "$OUT1"
+          echo "$OUT2"
+          echo "$OUT1" | grep -qE "lazcpp (1\.([2-9]|[1-9][0-9]+)|[2-9]\.)"
