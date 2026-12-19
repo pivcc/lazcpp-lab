@@ -137,7 +137,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Unified cross-platform orchestrator for lazcpp-lab")
     ap.add_argument("--bin-dir", required=True, help="Directory containing built lazcpp_lab & probe binaries")
     ap.add_argument("--dll", default="", help="Optional shared library path (required for dynamic mode & ctypes probe)")
-    ap.add_argument("--link-mode", default="import", choices=["import", "embedded", "dynamic"])
+    ap.add_argument("--link-mode", default="import", choices=["import", "embedded", "dynamic", "static"])
     ap.add_argument("--cycles", type=int, default=20)
     ap.add_argument("--timeout", type=int, default=60, help="Per-probe timeout in seconds")
     ap.add_argument("--main-timeout", type=int, default=180, help="Timeout for main lazcpp_lab binary in seconds")

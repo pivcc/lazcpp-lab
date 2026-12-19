@@ -38,6 +38,14 @@ inline std::vector<MalformedSample> getMalformedLfmSamples() {
     std::string longLine = "object LongLineForm: TForm\n  Caption = '" + std::string(16384, 'A') + "\nend\n";
     samples.push_back({"long_unterminated_16k", std::move(longLine)});
 
+    // LAB-18 regressions: upstream LRSObjectTextToBinary infinite loops
+    samples.push_back({"unclosed_list_with_end",
+                       "object SeedF: TForm\n  Width = #00\n  Height = 200\n  object B1: TButton\n    Caption =('hi'\n (end\nend\n"});
+    samples.push_back({"object_end_loop", "object end\n"});
+    samples.push_back({"dot_end_in_list", "object DotList: TForm\n  Caption = (.end)\nend\n"});
+    samples.push_back({"object_dot_end", "object .end\n"});
+    samples.push_back({"unclosed_binary_hex", "object BadHex: TForm\n  Picture.Data = { 012345\nend\n"});
+
     return samples;
 }
 

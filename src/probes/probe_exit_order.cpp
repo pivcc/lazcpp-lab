@@ -17,7 +17,7 @@ int main(int argc, char **argv) {
     }
 
     if (mode == "bad_dll_path") {
-#if defined(LAZCPP_USE_IMPORT_LIB) || defined(LAZCPP_USE_EMBEDDED)
+#if defined(LAZCPP_USE_IMPORT_LIB) || defined(LAZCPP_USE_EMBEDDED) || defined(LAZCPP_USE_STATIC)
         std::cout << "PASS: probe_exit_order[bad_dll_path] (skipped: static/import link mode)\n";
         return 0;
 #else
@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
     }
 
     if (mode == "unicode_dll_path") {
-#if defined(LAZCPP_USE_IMPORT_LIB) || defined(LAZCPP_USE_EMBEDDED)
+#if defined(LAZCPP_USE_IMPORT_LIB) || defined(LAZCPP_USE_EMBEDDED) || defined(LAZCPP_USE_STATIC)
         std::cout << "PASS: probe_exit_order[unicode_dll_path] (skipped: static/import link mode)\n";
         return 0;
 #else
