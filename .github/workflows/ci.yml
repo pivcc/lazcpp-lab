@@ -631,3 +631,221 @@ jobs:
           name: lab-deep-win64
           path: out/
           if-no-files-found: ignore
+
+  # ==========================================================================
+  # Native Static Link Matrix (B-13): Windows CRT/Clang/MinGW + Linux + macOS
+  # ==========================================================================
+  static-windows:
+    name: Static Windows (${{ matrix.label }})
+    if: github.event_name == 'schedule' || inputs.profile == 'deep'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x64 /MT + /MTd + /MD + /MDd + clang-cl + MinGW
+            cmake_arch: x64
+            mode: x64-full
+          - label: x86 /MT
+            cmake_arch: Win32
+            mode: x86-mt
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download lazcpp SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ inputs.lazcpp_tag || 'v1.3.0' }}"
+          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
+          Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
+
+      - name: Run Windows x64 full static matrix (MSVC /MT,/MTd,/MD,/MDd + clang-cl + MinGW-w64)
+        if: matrix.mode == 'x64-full'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sdkDir = (Resolve-Path sdk).Path
+
+          # 1. MSVC /MT (Release + Debug) + full suites + deep fuzz (seed=7 LAB-18!)
+          cmake -S . -B build-mt -A x64 -DLAZCPP_LINK_MODE=static -DLAZCPP_LAB_STATIC_CRT=ON -DCMAKE_PREFIX_PATH="$sdkDir"
+          cmake --build build-mt --config Release --target lab_bundle_smoke compat_multi_tu compat_cpp11_consumer compat_strict_warnings probe_fpu_mxcsr probe_exit_order lazcpp_lab lab_chaos_fuzz
+          if (Test-Path build-mt\Release\lazcpp.dll) { throw "Unexpected lazcpp.dll beside static /MT exe" }
+          .\build-mt\Release\lab_bundle_smoke.exe
+          .\build-mt\Release\compat_multi_tu.exe
+          .\build-mt\Release\compat_cpp11_consumer.exe
+          .\build-mt\Release\compat_strict_warnings.exe
+          .\build-mt\Release\probe_fpu_mxcsr.exe
+          .\build-mt\Release\probe_exit_order.exe --mode no_run
+          .\build-mt\Release\probe_exit_order.exe --mode run_timer_term
+          .\build-mt\Release\probe_exit_order.exe --mode double_runtime
+          .\build-mt\Release\probe_exit_order.exe --mode bad_dll_path
+          .\build-mt\Release\lab_chaos_fuzz.exe --seed 7 --steps 200 --fuzz-iters 1000
+          .\build-mt\Release\lazcpp_lab.exe --filter "contracts/*,lifecycle/*,abi/*,lfm/*,runtime_hazards/*,state_edges/*"
+          cmake --build build-mt --config Debug --target lab_bundle_smoke
+          .\build-mt\Debug\lab_bundle_smoke.exe
+
+          # 2. MSVC /MD (Release) & /MDd (Debug)
+          cmake -S . -B build-md -A x64 -DLAZCPP_LINK_MODE=static -DLAZCPP_LAB_STATIC_CRT=OFF -DCMAKE_PREFIX_PATH="$sdkDir"
+          cmake --build build-md --config Release --target lab_bundle_smoke compat_multi_tu
+          .\build-md\Release\lab_bundle_smoke.exe
+          .\build-md\Release\compat_multi_tu.exe
+          cmake --build build-md --config Debug --target lab_bundle_smoke
+          .\build-md\Debug\lab_bundle_smoke.exe
+
+          # 3. LLVM clang-cl + lld-link (if installed on runner)
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vsDir = & $vswhere -latest -property installationPath
+            $clangCl = Join-Path $vsDir 'VC\Tools\Llvm\x64\bin\clang-cl.exe'
+            $vcvars = Join-Path $vsDir 'VC\Auxiliary\Build\vcvars64.bat'
+            if ((Test-Path $clangCl) -and (Test-Path $vcvars)) {
+              $bat = Join-Path $env:RUNNER_TEMP 'clangcl_static.bat'
+              @"
+          @echo off
+          call "$vcvars" >nul || exit /b 1
+          "$clangCl" /nologo -fuse-ld=lld /std:c++17 /EHsc /O2 /MT /utf-8 /DLAZCPP_USE_STATIC /I"$sdkDir\include" "src\bundle_smoke\main.cpp" /Fe:"$env:RUNNER_TEMP\smoke_clangcl.exe" /link /OPT:REF /OPT:NOICF "$sdkDir\x64\lazcpp_static.lib" "$sdkDir\x64\lazcpp_lcl.res" kernel32.lib user32.lib gdi32.lib advapi32.lib comctl32.lib comdlg32.lib ole32.lib oleaut32.lib shell32.lib shlwapi.lib version.lib mpr.lib imm32.lib uxtheme.lib dwmapi.lib winspool.lib winmm.lib msimg32.lib || exit /b 1
+          "$env:RUNNER_TEMP\smoke_clangcl.exe" || exit /b 1
+          "@ | Set-Content -Path $bat -Encoding ASCII
+              & cmd.exe /c $bat
+            }
+          }
+
+          # 4. MinGW-w64 g++ static against the exact same lazcpp_static.lib + lazcpp_lcl_res.obj
+          $mingwBin = @('C:\ProgramData\mingw64\mingw64\bin','C:\mingw64\bin','C:\msys64\mingw64\bin','C:\msys64\ucrt64\bin') |
+            Where-Object { (Test-Path "$_\g++.exe") -and (Test-Path "$_\windres.exe") } | Select-Object -First 1
+          if (-not $mingwBin) { throw 'MinGW-w64 not found' }
+          $mingwPosix = $mingwBin.Replace('\', '/')
+          $env:PATH = "$mingwBin;$env:PATH"
+          cmake -S . -B build-mg -G Ninja `
+            "-DCMAKE_C_COMPILER=$mingwPosix/gcc.exe" `
+            "-DCMAKE_CXX_COMPILER=$mingwPosix/g++.exe" `
+            "-DCMAKE_RC_COMPILER=$mingwPosix/windres.exe" `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DLAZCPP_LINK_MODE=static -DLAZCPP_LAB_STATIC_CRT=ON -DCMAKE_PREFIX_PATH="$sdkDir"
+          cmake --build build-mg --target lab_bundle_smoke compat_multi_tu compat_cpp11_consumer
+          if (Test-Path build-mg\lazcpp.dll) { throw "Unexpected lazcpp.dll beside MinGW static exe" }
+          .\build-mg\lab_bundle_smoke.exe
+          .\build-mg\compat_multi_tu.exe
+          .\build-mg\compat_cpp11_consumer.exe
+
+      - name: Run Windows x86 /MT static matrix
+        if: matrix.mode == 'x86-mt'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sdkDir = (Resolve-Path sdk).Path
+          cmake -S . -B build-x86 -A Win32 -DLAZCPP_LINK_MODE=static -DLAZCPP_LAB_STATIC_CRT=ON -DCMAKE_PREFIX_PATH="$sdkDir"
+          cmake --build build-x86 --config Release --target lab_bundle_smoke compat_multi_tu compat_cpp11_consumer probe_fpu_mxcsr probe_exit_order lazcpp_lab
+          if (Test-Path build-x86\Release\lazcpp.dll) { throw "Unexpected lazcpp.dll beside static x86 exe" }
+          .\build-x86\Release\lab_bundle_smoke.exe
+          .\build-x86\Release\compat_multi_tu.exe
+          .\build-x86\Release\compat_cpp11_consumer.exe
+          .\build-x86\Release\probe_fpu_mxcsr.exe
+          .\build-x86\Release\probe_exit_order.exe --mode no_run
+          .\build-x86\Release\probe_exit_order.exe --mode run_timer_term
+          .\build-x86\Release\lazcpp_lab.exe --filter "contracts/*,lifecycle/*,abi/*,lfm/*,runtime_hazards/*"
+
+  static-linux:
+    name: Static Linux (${{ matrix.arch }} / ${{ matrix.ws }})
+    if: github.event_name == 'schedule' || inputs.profile == 'deep'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x64
+            ws: qt5
+            pkgs: libqt5pas1 xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
+            env_vars: "GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb"
+          - runner: ubuntu-24.04
+            arch: x64
+            ws: qt6
+            pkgs: libqt6widgets6 libqt6printsupport6 xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
+            env_vars: "GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb"
+          - runner: ubuntu-22.04
+            arch: x64
+            ws: gtk3
+            pkgs: libgtk-3-0 libharfbuzz-gobject0 xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
+            env_vars: "GDK_BACKEND=x11"
+          - runner: ubuntu-22.04
+            arch: x64
+            ws: gtk2
+            pkgs: libgtk2.0-0 xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
+            env_vars: "GDK_BACKEND=x11"
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            ws: qt5
+            pkgs: libqt5pas1 xvfb libx11-dev libxtst-dev xauth fonts-wqy-zenhei
+            env_vars: "GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install runtime deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake ${{ matrix.pkgs }}
+
+      - name: Download lazcpp SDK, build static & verify
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.lazcpp_tag || 'v1.3.0' }}"
+          mkdir -p sdk
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-${{ matrix.arch }}-${{ matrix.ws }}.tar.gz" \
+            | tar -xz --strip-components=1 -C sdk
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=static -DCMAKE_PREFIX_PATH="$PWD/sdk"
+          cmake --build build --target lab_bundle_smoke compat_multi_tu compat_cpp11_consumer compat_strict_warnings probe_fpu_mxcsr probe_locale_signal probe_exit_order lazcpp_lab lab_chaos_fuzz
+          ! ldd build/lab_bundle_smoke | grep -qi liblazcpp
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1280x800x24" ./build/lab_bundle_smoke
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1280x800x24" ./build/compat_multi_tu
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1280x800x24" ./build/compat_cpp11_consumer
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1280x800x24" ./build/compat_strict_warnings
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1280x800x24" ./build/probe_fpu_mxcsr
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1280x800x24" ./build/probe_exit_order --mode no_run
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1280x800x24" ./build/probe_exit_order --mode run_timer_term
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1280x800x24" ./build/probe_exit_order --mode bad_dll_path
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1280x800x24" ./build/lab_chaos_fuzz --seed 7 --steps 100 --fuzz-iters 1000
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1280x800x24" ./build/lazcpp_lab --filter "contracts/*,lifecycle/*,abi/*,lfm/*,runtime_hazards/*"
+
+  static-macos:
+    name: Static macOS (${{ matrix.arch }} / Hardened Runtime .app)
+    if: github.event_name == 'schedule' || inputs.profile == 'deep'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download lazcpp SDK, build static .app with Hardened Runtime & verify
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.lazcpp_tag || 'v1.3.0' }}"
+          mkdir -p sdk
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-macos-${{ matrix.arch }}-cocoa.tar.gz" \
+            | tar -xz --strip-components=1 -C sdk
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=static -DLAZCPP_LAB_MACOS_BUNDLE=ON -DCMAKE_PREFIX_PATH="$PWD/sdk"
+          cmake --build build --target lab_bundle_smoke compat_multi_tu compat_cpp11_consumer compat_strict_warnings probe_fpu_mxcsr probe_locale_signal probe_exit_order lazcpp_lab lab_chaos_fuzz
+          ! otool -L build/lab_bundle_smoke.app/Contents/MacOS/lab_bundle_smoke | tail -n +2 | grep -qi liblazcpp
+          test ! -e build/lab_bundle_smoke.app/Contents/Frameworks/liblazcpp.dylib
+          codesign --force --deep --options runtime --sign - build/lab_bundle_smoke.app
+          codesign --verify --deep --strict build/lab_bundle_smoke.app
+          ./build/lab_bundle_smoke.app/Contents/MacOS/lab_bundle_smoke
+          ./build/compat_multi_tu
+          ./build/compat_cpp11_consumer
+          ./build/compat_strict_warnings
+          ./build/probe_fpu_mxcsr
+          ./build/probe_locale_signal
+          ./build/probe_exit_order --mode no_run
+          ./build/probe_exit_order --mode run_timer_term
+          ./build/probe_exit_order --mode bad_dll_path
+          ./build/lab_chaos_fuzz --seed 7 --steps 100 --fuzz-iters 1000
+          ./build/lazcpp_lab --filter "contracts/*,lifecycle/*,abi/*,lfm/*,runtime_hazards/*"
