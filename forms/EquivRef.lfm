@@ -1,0 +1,70 @@
+object EquivRefForm: TForm
+  Left = 60
+  Top = 60
+  ClientWidth = 460
+  ClientHeight = 260
+  BorderStyle = bsNone
+  Caption = 'Equiv Reftest Form'
+  Position = poDesigned
+  object TopPanel: TPanel
+    Left = 0
+    Top = 0
+    Width = 460
+    Height = 44
+    Align = alTop
+    BevelOuter = bvNone
+    object LblBanner: TLabel
+      Left = 14
+      Top = 12
+      Width = 240
+      Height = 20
+      AutoSize = False
+      Caption = 'Reftest Equivalence Banner'
+    end
+    object BtnGo: TButton
+      Left = 340
+      Top = 8
+      Width = 104
+      Height = 28
+      Caption = 'Apply'
+    end
+  end
+  object BodyPanel: TPanel
+    Left = 12
+    Top = 52
+    Width = 436
+    Height = 196
+    BevelOuter = bvLowered
+    object LblKey: TLabel
+      Left = 14
+      Top = 18
+      Width = 90
+      Height = 20
+      AutoSize = False
+      Caption = 'Endpoint:'
+    end
+    object EdVal: TEdit
+      Left = 112
+      Top = 14
+      Width = 290
+      Height = 24
+      Text = '127.0.0.1:9000'
+    end
+    object ChkOpt: TCheckBox
+      Left = 14
+      Top = 56
+      Width = 220
+      Height = 22
+      Caption = 'Verify Pixel Parity'
+      Checked = True
+    end
+    object PbBar: TProgressBar
+      Left = 14
+      Top = 94
+      Width = 388
+      Height = 22
+      Max = 100
+      Position = 55
+    end
+  end
+end

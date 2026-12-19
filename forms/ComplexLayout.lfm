@@ -1,0 +1,193 @@
+object ComplexLabForm: TForm
+  Left = 40
+  Top = 40
+  ClientWidth = 760
+  ClientHeight = 460
+  Caption = 'lazcpp-lab 综合测试窗体 · Complex LFM'
+  Position = poDesigned
+  object TopHeader: TPanel
+    Left = 0
+    Top = 0
+    Width = 760
+    Height = 42
+    Align = alTop
+    BevelOuter = bvNone
+    object LblTitle: TLabel
+      Left = 12
+      Top = 12
+      Width = 340
+      Height = 20
+      AutoSize = False
+      Caption = 'LFM UTF-8 / Anchors / BorderSpacing / Font.Style'
+      Font.Size = 10
+      Font.Style = [fsBold]
+    end
+    object BtnStubAction: TButton
+      Left = 636
+      Top = 7
+      Width = 112
+      Height = 28
+      Caption = 'Run Action'
+      OnClick = DesignTimeStubHandler
+    end
+  end
+  object BottomStatus: TStatusBar
+    Left = 0
+    Top = 438
+    Width = 760
+    Height = 22
+    SimplePanel = True
+    SimpleText = 'LFM loaded cleanly'
+  end
+  object LeftPane: TPanel
+    Left = 8
+    Top = 48
+    Width = 240
+    Height = 382
+    Align = alLeft
+    BevelOuter = bvNone
+    BorderSpacing.Left = 8
+    BorderSpacing.Top = 6
+    BorderSpacing.Bottom = 8
+    object GrpSettings: TGroupBox
+      Left = 0
+      Top = 0
+      Width = 240
+      Height = 190
+      Align = alTop
+      Caption = 'Parameters'
+      object LblHost: TLabel
+        Left = 12
+        Top = 16
+        Width = 60
+        Height = 18
+        AutoSize = False
+        Caption = 'Host:'
+      end
+      object EdHost: TEdit
+        Left = 78
+        Top = 12
+        Width = 146
+        Height = 24
+        Text = '192.168.1.10'
+      end
+      object LblPort: TLabel
+        Left = 12
+        Top = 52
+        Width = 60
+        Height = 18
+        AutoSize = False
+        Caption = 'Port:'
+      end
+      object SpPort: TSpinEdit
+        Left = 78
+        Top = 48
+        Width = 96
+        Height = 24
+        MaxValue = 65535
+        MinValue = 1
+        Value = 502
+      end
+      object ChkTls: TCheckBox
+        Left = 12
+        Top = 88
+        Width = 180
+        Height = 22
+        Caption = 'Enable TLS 1.3'
+        Checked = True
+      end
+      object CbMode: TComboBox
+        Left = 12
+        Top = 122
+        Width = 212
+        Height = 24
+        ItemIndex = 1
+        Items.Strings = (
+          'Polling'
+          'Streaming'
+          'Triggered'
+        )
+        Style = csDropDownList
+      end
+    end
+    object NotesMemo: TMemo
+      Left = 0
+      Top = 198
+      Width = 240
+      Height = 184
+      Align = alClient
+      BorderSpacing.Top = 8
+      Lines.Strings = (
+        'Line 1: ASCII text'
+        'Line 2: 中文多字节测试'
+        'Line 3: Deutsch / Русский'
+      )
+      ScrollBars = ssAutoBoth
+    end
+  end
+  object MainSplit: TSplitter
+    Left = 248
+    Top = 42
+    Width = 6
+    Height = 396
+  end
+  object CenterPages: TPageControl
+    Left = 254
+    Top = 48
+    Width = 498
+    Height = 382
+    ActivePage = TabAlpha
+    Align = alClient
+    BorderSpacing.Top = 6
+    BorderSpacing.Right = 8
+    BorderSpacing.Bottom = 8
+    object TabAlpha: TTabSheet
+      Caption = 'Overview'
+      object ProgressPanel: TPanel
+        Left = 10
+        Top = 10
+        Width = 468
+        Height = 72
+        BevelOuter = bvLowered
+        object LblProgress: TLabel
+          Left = 12
+          Top = 10
+          Width = 220
+          Height = 18
+          AutoSize = False
+          Caption = 'Pipeline Throughput'
+        end
+        object PbLoad: TProgressBar
+          Left = 12
+          Top = 36
+          Width = 440
+          Height = 20
+          Max = 100
+          Position = 68
+        end
+      end
+      object DataGrid: TStringGrid
+        Left = 10
+        Top = 94
+        Width = 468
+        Height = 240
+        ColCount = 4
+        FixedCols = 0
+        RowCount = 6
+      end
+    end
+    object TabBeta: TTabSheet
+      Caption = 'Diagnostics'
+      object DiagMemo: TMemo
+        Left = 10
+        Top = 10
+        Width = 468
+        Height = 324
+        Lines.Strings = (
+          '[OK] Ready for diagnostics'
+        )
+        ReadOnly = True
+      end
+    end
+  end
+end

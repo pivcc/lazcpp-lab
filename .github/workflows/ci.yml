@@ -1,0 +1,205 @@
+name: lazcpp-lab Cross-Platform Conformance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      lazcpp_tag:
+        description: "lazcpp GitHub Release tag to test against"
+        default: "v1.1.0"
+        required: false
+      cycles:
+        description: "Soak / theme toggle cycle count"
+        default: "20"
+        required: false
+
+jobs:
+  windows:
+    name: Windows (${{ matrix.arch }} / ${{ matrix.mode }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            cmake_arch: x64
+            mode: import
+            dll_rel: x64/lazcpp.dll
+          - arch: x64
+            cmake_arch: x64
+            mode: embedded
+            dll_rel: x64/lazcpp.dll
+          - arch: x64
+            cmake_arch: x64
+            mode: dynamic
+            dll_rel: x64/lazcpp.dll
+          - arch: x86
+            cmake_arch: Win32
+            mode: import
+            dll_rel: x86/lazcpp.dll
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download lazcpp SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ inputs.lazcpp_tag || 'v1.1.0' }}"
+          $url = "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip"
+          Invoke-WebRequest -Uri $url -OutFile sdk.zip
+          Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
+
+      - name: Configure & Build (${{ matrix.mode }})
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sdkDir = (Resolve-Path sdk).Path
+          cmake -S . -B build -A ${{ matrix.cmake_arch }} `
+            -DLAZCPP_LINK_MODE=${{ matrix.mode }} `
+            -DCMAKE_PREFIX_PATH="$sdkDir"
+          cmake --build build --config Release
+
+      - name: Verify no stray lazcpp.dll beside executable (embedded/dynamic)
+        if: matrix.mode == 'embedded' || matrix.mode == 'dynamic'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path build\Release\lazcpp.dll) { throw "Unexpected lazcpp.dll beside ${{ matrix.mode }} exe" }
+
+      - name: Run lab_bundle_smoke & lazcpp_lab
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $cycles = "${{ inputs.cycles || '20' }}"
+          $dllArg = @()
+          if ("${{ matrix.mode }}" -eq "dynamic") {
+            $dllPath = (Resolve-Path "sdk/${{ matrix.dll_rel }}").Path
+            $dllArg = @("--dll", $dllPath)
+          }
+          .\build\Release\lab_bundle_smoke.exe @dllArg --inspect out\bundle_smoke.png
+          .\build\Release\lazcpp_lab.exe @dllArg --cycles $cycles --artifacts out --report-json out\report.json --junit out\junit.xml
+
+      - name: Upload artifacts & forensics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-windows-${{ matrix.arch }}-${{ matrix.mode }}
+          path: out/
+          if-no-files-found: ignore
+
+  linux:
+    name: Linux (${{ matrix.ws }} / ${{ matrix.mode }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            ws: qt5
+            mode: import
+            pkgs: libqt5pas1 xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
+            env_vars: "GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb"
+          - runner: ubuntu-24.04
+            ws: qt6
+            mode: embedded
+            pkgs: libqt6widgets6 libqt6printsupport6 xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
+            env_vars: "GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb"
+          - runner: ubuntu-22.04
+            ws: gtk3
+            mode: embedded
+            pkgs: libgtk-3-0 xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
+            env_vars: "GDK_BACKEND=x11"
+          - runner: ubuntu-22.04
+            ws: gtk2
+            mode: import
+            pkgs: libgtk2.0-0 xvfb libx11-dev libxtst-dev xauth imagemagick fonts-wqy-zenhei
+            env_vars: "GDK_BACKEND=x11"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install runtime, XTest & screenshot deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake ${{ matrix.pkgs }}
+
+      - name: Download lazcpp SDK
+        run: |
+          TAG="${{ inputs.lazcpp_tag || 'v1.1.0' }}"
+          mkdir -p sdk
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-${{ matrix.ws }}.tar.gz" \
+            | tar -xz --strip-components=1 -C sdk
+
+      - name: Configure & Build (${{ matrix.mode }})
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLAZCPP_LINK_MODE=${{ matrix.mode }} \
+            -DCMAKE_PREFIX_PATH="$PWD/sdk"
+          cmake --build build
+
+      - name: Verify embedded single-file constraint
+        if: matrix.mode == 'embedded'
+        run: |
+          test ! -e build/liblazcpp.so
+
+      - name: Run lab_bundle_smoke & lazcpp_lab under Xvfb
+        run: |
+          CYCLES="${{ inputs.cycles || '20' }}"
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24" \
+            ./build/lab_bundle_smoke --inspect out/bundle_smoke.png
+          env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24" \
+            ./build/lazcpp_lab --cycles "$CYCLES" --artifacts out --report-json out/report.json --junit out/junit.xml
+
+      - name: Upload artifacts & forensics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-linux-${{ matrix.ws }}-${{ matrix.mode }}
+          path: out/
+          if-no-files-found: ignore
+
+  macos:
+    name: macOS (arm64 / Cocoa .app bundle)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download lazcpp SDK
+        run: |
+          TAG="${{ inputs.lazcpp_tag || 'v1.1.0' }}"
+          mkdir -p sdk
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-macos-arm64-cocoa.tar.gz" \
+            | tar -xz --strip-components=1 -C sdk
+
+      - name: Configure & Build (with macOS .app bundle)
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLAZCPP_LINK_MODE=import \
+            -DLAZCPP_LAB_MACOS_BUNDLE=ON \
+            -DCMAKE_PREFIX_PATH="$PWD/sdk"
+          cmake --build build
+
+      - name: Verify .app Bundle Layout (Info.plist / Frameworks / Icon)
+        run: |
+          test -f build/lab_bundle_smoke.app/Contents/Info.plist
+          test -f build/lab_bundle_smoke.app/Contents/Frameworks/liblazcpp.dylib
+          test -f build/lab_bundle_smoke.app/Contents/Resources/lab.icns
+          ./build/lab_bundle_smoke.app/Contents/MacOS/lab_bundle_smoke --inspect-optional out/bundle_smoke.png
+
+      - name: Run lazcpp_lab
+        run: |
+          CYCLES="${{ inputs.cycles || '20' }}"
+          ./build/lazcpp_lab --cycles "$CYCLES" --artifacts out --report-json out/report.json --junit out/junit.xml
+
+      - name: Upload artifacts & forensics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-macos-arm64
+          path: out/
+          if-no-files-found: ignore

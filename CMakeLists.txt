@@ -1,0 +1,113 @@
+cmake_minimum_required(VERSION 3.15)
+project(lazcpp_lab VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Link mode: import (default), embedded, or dynamic
+set(LAZCPP_LINK_MODE "import" CACHE STRING "lazcpp link mode: import, embedded, or dynamic")
+set_property(CACHE LAZCPP_LINK_MODE PROPERTY STRINGS import embedded dynamic)
+
+option(LAZCPP_LAB_MACOS_BUNDLE "Build lab_bundle_smoke as a macOS .app bundle" OFF)
+
+# Convenience: auto-discover sibling ../lazcpp/build/sdk if CMAKE_PREFIX_PATH was not supplied
+if(NOT CMAKE_PREFIX_PATH AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../lazcpp/build/sdk/lazcppConfig.cmake")
+    list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../lazcpp/build/sdk")
+endif()
+
+find_package(lazcpp CONFIG REQUIRED)
+
+set(_LAB_APP_FLAGS "")
+if(LAZCPP_LINK_MODE STREQUAL "embedded")
+    set(_LAB_LAZCPP_TARGET lazcpp::sdk_embedded)
+    if(MSVC)
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    endif()
+elseif(LAZCPP_LINK_MODE STREQUAL "dynamic")
+    set(_LAB_LAZCPP_TARGET lazcpp::sdk)
+    set(_LAB_APP_FLAGS NO_DLL_COPY)
+elseif(LAZCPP_LINK_MODE STREQUAL "import")
+    set(_LAB_LAZCPP_TARGET lazcpp::sdk_import)
+else()
+    message(FATAL_ERROR "Unknown LAZCPP_LINK_MODE='${LAZCPP_LINK_MODE}' (expected import, embedded, or dynamic)")
+endif()
+
+# Optional X11 + XTest on Linux for native OS input simulation in SuiteInteraction
+set(_LAB_EXTRA_LIBS "")
+set(_LAB_EXTRA_INC "")
+set(_LAB_EXTRA_DEFS "")
+if(UNIX AND NOT APPLE)
+    find_package(X11 QUIET)
+    if(X11_FOUND AND X11_XTest_FOUND)
+        if(TARGET X11::X11 AND TARGET X11::Xtst)
+            list(APPEND _LAB_EXTRA_LIBS X11::X11 X11::Xtst)
+        else()
+            list(APPEND _LAB_EXTRA_LIBS ${X11_LIBRARIES} ${X11_XTest_LIB})
+            list(APPEND _LAB_EXTRA_INC ${X11_INCLUDE_DIR})
+        endif()
+        list(APPEND _LAB_EXTRA_DEFS LAZCPP_LAB_HAS_XTEST=1)
+    endif()
+endif()
+
+add_executable(lazcpp_lab
+    src/main.cpp
+    src/suites/SuiteContracts.cpp
+    src/suites/SuiteLifecycle.cpp
+    src/suites/SuiteMultiform.cpp
+    src/suites/SuiteWidgets.cpp
+    src/suites/SuiteInteraction.cpp
+    src/suites/SuiteReftest.cpp
+    src/suites/SuiteLfmEdge.cpp
+    src/suites/SuiteAbiFuzz.cpp
+)
+
+target_include_directories(lazcpp_lab PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/forms"
+    ${_LAB_EXTRA_INC}
+)
+target_link_libraries(lazcpp_lab PRIVATE ${_LAB_LAZCPP_TARGET} ${_LAB_EXTRA_LIBS})
+target_compile_definitions(lazcpp_lab PRIVATE
+    LAZCPP_LAB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    ${_LAB_EXTRA_DEFS}
+)
+
+if(MSVC)
+    target_compile_options(lazcpp_lab PRIVATE /W4 /wd4100 /wd4996)
+    target_link_libraries(lazcpp_lab PRIVATE psapi)
+elseif(MINGW)
+    target_compile_options(lazcpp_lab PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    target_link_libraries(lazcpp_lab PRIVATE psapi)
+    if(LAZCPP_LINK_MODE STREQUAL "embedded")
+        target_link_options(lazcpp_lab PRIVATE -static -static-libgcc -static-libstdc++)
+    endif()
+else()
+    target_compile_options(lazcpp_lab PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+
+lazcpp_configure_app(lazcpp_lab ${_LAB_APP_FLAGS})
+
+# Packaging & linking smoke app (tests APP_ICON on Windows and MACOS_BUNDLE on macOS)
+add_executable(lab_bundle_smoke
+    src/bundle_smoke/main.cpp
+)
+target_link_libraries(lab_bundle_smoke PRIVATE ${_LAB_LAZCPP_TARGET})
+if(MSVC)
+    target_compile_options(lab_bundle_smoke PRIVATE /W4)
+elseif(MINGW)
+    target_compile_options(lab_bundle_smoke PRIVATE -Wall -Wextra)
+    if(LAZCPP_LINK_MODE STREQUAL "embedded")
+        target_link_options(lab_bundle_smoke PRIVATE -static -static-libgcc -static-libstdc++)
+    endif()
+else()
+    target_compile_options(lab_bundle_smoke PRIVATE -Wall -Wextra)
+endif()
+
+if(WIN32)
+    lazcpp_configure_app(lab_bundle_smoke APP_ICON assets/lab.ico ${_LAB_APP_FLAGS})
+elseif(APPLE AND LAZCPP_LAB_MACOS_BUNDLE)
+    lazcpp_configure_app(lab_bundle_smoke MACOS_BUNDLE BUNDLE_ID io.lazcpp.lab APP_ICON assets/lab.icns ${_LAB_APP_FLAGS})
+else()
+    lazcpp_configure_app(lab_bundle_smoke ${_LAB_APP_FLAGS})
+endif()
