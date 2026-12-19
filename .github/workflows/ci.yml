@@ -10,7 +10,7 @@ on:
     inputs:
       lazcpp_tag:
         description: "lazcpp GitHub Release tag to test against"
-        default: "v1.2.0"
+        default: "v1.3.0"
         required: false
       cycles:
         description: "Soak / theme toggle cycle count"
@@ -57,7 +57,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = "${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          $tag = "${{ inputs.lazcpp_tag || 'v1.3.0' }}"
           $url = "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip"
           Invoke-WebRequest -Uri $url -OutFile sdk.zip
           Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
@@ -127,7 +127,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = "${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          $tag = "${{ inputs.lazcpp_tag || 'v1.3.0' }}"
           Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
           Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
 
@@ -241,7 +241,7 @@ jobs:
 
       - name: Download lazcpp SDK
         run: |
-          TAG="${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.3.0' }}"
           mkdir -p sdk
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-${{ matrix.arch }}-${{ matrix.ws }}.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -314,7 +314,7 @@ jobs:
       - name: Download lazcpp GTK3 SDK, Build & Smoke/Core Verification
         run: |
           set -euo pipefail
-          TAG="${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.3.0' }}"
           mkdir -p sdk out
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-gtk3.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -359,7 +359,7 @@ jobs:
 
       - name: Download lazcpp SDK
         run: |
-          TAG="${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.3.0' }}"
           mkdir -p sdk
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-macos-arm64-cocoa.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -409,7 +409,7 @@ jobs:
   # ABI v1 Binary Backward Compatibility (v1.1.0 bin -> target lib)
   # ==========================================================================
   abi-backward-compat:
-    name: ABI v1 Backward Compat (v1.1.0 bin -> ${{ inputs.lazcpp_tag || 'v1.2.0' }} lib, ${{ matrix.os_label }})
+    name: ABI v1 Backward Compat (v1.1.0 bin -> ${{ inputs.lazcpp_tag || 'v1.3.0' }} lib, ${{ matrix.os_label }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -428,7 +428,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $newTag = "${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          $newTag = "${{ inputs.lazcpp_tag || 'v1.3.0' }}"
           Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-win64-win32.zip" -OutFile old.zip
           Expand-Archive -Path old.zip -DestinationPath sdk-old -Force
           Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$newTag/lazcpp-$newTag-win64-win32.zip" -OutFile new.zip
@@ -451,7 +451,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake libqt5pas1 xvfb xauth
-          NEW_TAG="${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          NEW_TAG="${{ inputs.lazcpp_tag || 'v1.3.0' }}"
           mkdir -p sdk-old sdk-new
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-linux-x64-qt5.tar.gz" | tar -xz --strip-components=1 -C sdk-old
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${NEW_TAG}/lazcpp-${NEW_TAG}-linux-x64-qt5.tar.gz" | tar -xz --strip-components=1 -C sdk-new
@@ -494,7 +494,7 @@ jobs:
 
       - name: Download lazcpp SDK
         run: |
-          TAG="${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.3.0' }}"
           mkdir -p sdk
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-${{ matrix.ws }}.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -605,7 +605,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $tag = "${{ inputs.lazcpp_tag || 'v1.2.0' }}"
+          $tag = "${{ inputs.lazcpp_tag || 'v1.3.0' }}"
           Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
           Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
           $sdkDir = (Resolve-Path sdk).Path
