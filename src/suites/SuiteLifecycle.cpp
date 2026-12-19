@@ -58,9 +58,22 @@ LAB_TEST("lifecycle/nested_tree_soak", ctx) {
                   "FD leak: " + std::to_string(before.fd) + " -> " + std::to_string(after.fd));
     }
     double rssDelta = after.rssMb - before.rssMb;
-    LAB_CHECK(ctx, rssDelta < 24.0, "RSS grew excessively: +" + std::to_string(rssDelta) + " MB");
+#if defined(__SANITIZE_ADDRESS__)
+    constexpr bool kUnderAsan = true;
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+    constexpr bool kUnderAsan = true;
+#  else
+    constexpr bool kUnderAsan = false;
+#  endif
+#else
+    constexpr bool kUnderAsan = false;
+#endif
+    if (!kUnderAsan) {
+        LAB_CHECK(ctx, rssDelta < 24.0, "RSS grew excessively: +" + std::to_string(rssDelta) + " MB");
+    }
     ctx.noteMetric("rounds=" + std::to_string(rounds) +
-                   " rssDelta=" + std::to_string(rssDelta) + "MB");
+                   " rssDelta=" + std::to_string(rssDelta) + "MB" + (kUnderAsan ? "(asan)" : ""));
 }
 
 LAB_TEST("lifecycle/destroy_self_in_callback", ctx) {

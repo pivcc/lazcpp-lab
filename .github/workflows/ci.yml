@@ -500,6 +500,7 @@ jobs:
             | tar -xz --strip-components=1 -C sdk
 
       - name: Build Release + BC6 ASan/UBSan
+        id: build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$PWD/sdk"
           cmake --build build --target lab_bundle_smoke lazcpp_lab lab_exhaustive_rtti lab_chaos_fuzz lab_scale_soak compat_ex3_all_widgets
@@ -520,6 +521,7 @@ jobs:
             ./build/lab_scale_soak --soak-rounds 500
 
       - name: Run BC6 ASan + UBSan (C++ wrapper & FFI boundary hygiene)
+        if: always() && steps.build.outcome == 'success'
         run: |
           # new_delete_type_mismatch=0 silences an upstream libQt5Pas.so.1 QWidgetPrivate size mismatch
           # while keeping full heap-UAF, buffer-overflow, double-free, and UBSan checking active.
@@ -531,6 +533,7 @@ jobs:
             ./build-asan/lab_chaos_fuzz --seed 7 --steps 500 --fuzz-iters 200
 
       - name: Run HiDPI (150%/200%) & Host Theme Overrides
+        if: always() && steps.build.outcome == 'success'
         run: |
           env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb QT_SCALE_FACTOR=1.5 GDK_BACKEND=x11 GDK_SCALE=2 \
             xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 144" \
@@ -540,6 +543,7 @@ jobs:
             ./build/lazcpp_lab --filter "contracts/*,lfm/*"
 
       - name: Run Pure Wayland Headless Compositor (Weston)
+        if: always() && steps.build.outcome == 'success'
         run: |
           set -euo pipefail
           export XDG_RUNTIME_DIR="/tmp/xdg-weston-$$"
