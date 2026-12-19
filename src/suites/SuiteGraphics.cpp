@@ -396,7 +396,7 @@ LAB_TEST("graphics/hidpi_dynamic_dpi_change", ctx) {
         .clientSize(540, 360);
     ctx.attachForm(form->raw());
 
-    auto tb = form->add<laz::ToolBar>().name("TbDpi").align(LAZ_AL_TOP).height(32).showCaptions(true);
+    auto tb = form->add<laz::ToolBar>().name("TbDpi").align(LAZ_AL_TOP).setBool("AutoSize", true).showCaptions(true);
     tb.addButton("Action");
     auto sb = form->add<laz::StatusBar>().name("SbDpi");
     sb.addPanel("DPI Ready", 180);
