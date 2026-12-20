@@ -594,6 +594,9 @@ jobs:
           env -u WAYLAND_DISPLAY GTK_THEME=Adwaita:dark QT_STYLE_OVERRIDE=Fusion GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb \
             xvfb-run -a -s "-screen 0 1280x960x24" \
             ./build/lazcpp_lab --filter "contracts/*,lfm/*"
+          env -u WAYLAND_DISPLAY GTK_THEME=HighContrast QT_STYLE_OVERRIDE=Fusion GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb \
+            xvfb-run -a -s "-screen 0 1280x960x24" \
+            ./build/lazcpp_lab --filter "contracts/*,lfm/*"
 
       - name: Run Pure Wayland Headless Compositor (Weston)
         if: always() && steps.build.outcome == 'success'
@@ -1028,5 +1031,21 @@ jobs:
           cmake --build build-asan --target lazcpp_lab lab_chaos_fuzz
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
             ./build-asan/lazcpp_lab --filter "contracts/*,lifecycle/*,abi/*,lfm/*,runtime_hazards/*" --cycles 6
+          mkdir -p out
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
-            ./build-asan/lab_chaos_fuzz --seed 7 --steps 200 --fuzz-iters 500
+            ./build-asan/lab_chaos_fuzz --seed 7 --steps 200 --fuzz-iters 500 --wal out/mac_chaos.log || {
+              echo "=== tail out/mac_chaos.log ===" >&2
+              tail -n 30 out/mac_chaos.log >&2 || true
+              echo "=== lldb backtrace ===" >&2
+              ASAN_OPTIONS="detect_leaks=0:handle_segv=0" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
+                lldb --batch -o run -o "bt 30" -o quit -- ./build-asan/lab_chaos_fuzz --seed 7 --steps 200 --fuzz-iters 500 >&2 || true
+              exit 1
+            }
+
+      - name: Upload macOS ASan forensics (if failed)
+        if: failure() && matrix.kind == 'mac-asan'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-mac-asan-forensics
+          path: out/
+          if-no-files-found: ignore
