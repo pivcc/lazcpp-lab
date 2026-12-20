@@ -322,3 +322,65 @@ LAB_TEST("handle_recreate/win32_dark_subclasses_dynamic_lifecycle", ctx) {
     form->hide();
     ctx.clearForensics();
 }
+
+// LAB-21 regression: upstream Lazarus 4.4 CocoaWSScrollers.TASyncLCLControlAdjustSizer
+// queued @doAdjustSize against a global singleton holding a raw _control pointer.
+// Destroying a scrollable control or its owning form after resize/borderStyle churn
+// and BEFORE the next processMessages() tick triggered EXC_BAD_ACCESS (pc=0x0).
+LAB_TEST("handle_recreate/lab21_async_scroll_adjust_destroy", ctx) {
+    for (int round = 0; round < 10; ++round) {
+        auto form = laz::Form::createStandalone();
+        form->setStr("Position", "poDesigned")
+             .borderStyle("bsSizeable")
+             .bounds(60 + (round % 3) * 20, 60, 420, 280);
+
+        auto grid = form->add<laz::StringGrid>().bounds(8, 8, 190, 110);
+        grid.cell(0, 0, "LAB-21");
+        auto memo = form->add<laz::Memo>().bounds(210, 8, 190, 110);
+        memo.lines().add("AsyncScrollAdjust");
+        auto lb = form->add<laz::ListBox>().bounds(8, 128, 190, 110);
+        lb.items().add("Row-0");
+        auto sb = form->add<laz::ScrollBox>().bounds(210, 128, 190, 110);
+        sb.add<laz::Panel>("Inner").bounds(10, 10, 320, 220);
+
+        form->show();
+        form->applyDarkTheme((round % 2) == 1);
+        form->borderStyle("bsDialog");
+        form->borderStyle("bsSizeable");
+        form->bounds(50, 50, 354 + (round % 5) * 17, 175 + (round % 4) * 23);
+
+        // Resize scrollable children right before destroying them / the form
+        grid.bounds(8, 8, 160 + round * 3, 90 + round * 2);
+        memo.bounds(180, 8, 150 + round * 2, 95 + round * 2);
+        sb.bounds(180, 112, 155, 80);
+
+        if ((round % 2) == 0) {
+            // Destroy scrollable child directly before draining async queue
+            LazHandle gh = grid.raw();
+            LazHandle mh = memo.raw();
+            LAZ_INVOKE(laz_free, gh);
+            LAZ_INVOKE(laz_free, mh);
+        }
+        // Destroy owning form immediately BEFORE processMessages()
+        form->hide();
+        form.reset();
+
+        // Draining the async call queue must NOT dereference freed _control
+        laz::Application::instance().processMessages();
+        lab::LabDriver::yield(2, 2);
+    }
+
+    // Sanity check: subsequent scrollable form must still resize & process messages normally
+    auto checkForm = laz::Form::createStandalone();
+    checkForm->setStr("Position", "poDesigned").bounds(60, 60, 400, 260);
+    auto checkMemo = checkForm->add<laz::Memo>().bounds(12, 12, 360, 220);
+    checkMemo.lines().add("PostLAB21");
+    checkForm->show();
+    checkForm->bounds(60, 60, 480, 320);
+    lab::LabDriver::yield(3, 3);
+    LAB_CHECK(ctx, checkMemo.lines().count() >= 1, "scrollable control still functional after LAB-21 cancellations");
+    checkForm->hide();
+
+    ctx.noteMetric("rounds=10 postCheck=ok");
+    ctx.clearForensics();
+}

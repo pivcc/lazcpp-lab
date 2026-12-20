@@ -361,7 +361,7 @@ LAB_TEST("state_edges/widget_state_machine_extremes", ctx) {
     LAZ_INVOKE(laz_tree_set_selected, tv.raw(), n1.raw());
     lab::LabDriver::yield(2, 2);
     LAZ_INVOKE(laz_tree_set_selected, tv.raw(), n2.raw());
-    lab::LabDriver::yield(3, 3);
+    lab::LabDriver::waitUntil([&]() { return clearedInOnChange && tv.count() == 0; }, 1000, 5);
     LAB_CHECK(ctx, clearedInOnChange && tv.count() == 0,
               "TreeView::clear inside OnChange should fire and leave count=0");
 
