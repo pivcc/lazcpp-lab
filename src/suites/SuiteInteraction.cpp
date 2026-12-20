@@ -119,3 +119,96 @@ LAB_TEST("interaction/mouse_wheel_and_splitter_drag", ctx) {
     form->hide();
     ctx.clearForensics();
 }
+
+// I4: Tab focus traversal, Ctrl+S menu shortcut, and modal Esc cancel
+LAB_TEST("interaction/keyboard_tab_ctrl_and_modal_esc", ctx) {
+    if (!lab::LabDriver::nativeInputAvailable()) {
+        ctx.xfail("Native OS input driver unavailable on this host");
+    }
+
+    // Part A: Tab focus traversal + Part B: Ctrl+S menu shortcut
+    {
+        int ed2Enters = 0;
+        int saveHits = 0;
+
+        auto form = laz::Form::createStandalone();
+        form->name("InteractShortcutsForm")
+             .caption("Shortcuts & Tab")
+             .setStr("Position", "poDesigned")
+             .bounds(60, 60, 420, 220);
+        ctx.attachForm(form->raw());
+
+        auto mm = laz::MainMenu::create(form->raw());
+        form->menu(mm.raw());
+        auto mFile = mm.addTopMenu("&File");
+        auto miSave = mFile.addSubItem("&Save", [&]() { ++saveHits; }).shortCut("Ctrl+S");
+        (void)miSave;
+
+        auto ed1 = form->add<laz::Edit>("First").name("EdTab1").bounds(20, 20, 200, 26).setInt("TabOrder", 0);
+        auto ed2 = form->add<laz::Edit>("Second").name("EdTab2").bounds(20, 60, 200, 26).setInt("TabOrder", 1);
+        ed2.onEvent("OnEnter", [&]() { ++ed2Enters; });
+
+        form->show();
+        lab::LabDriver::yield(6, 5);
+        LAB_CHECK(ctx, lab::LabDriver::clickControl(form->raw(), ed1.raw()), "focus EdTab1 via click");
+        LAZ_INVOKE(laz_focus, ed1.raw());
+        lab::LabDriver::yield(4, 3);
+
+        LAB_CHECK(ctx, lab::LabDriver::sendKey(form->raw(), ed1.raw(), 0x09 /* VK_TAB */), "send VK_TAB");
+        bool tabMoved = lab::LabDriver::waitUntil([&]() { return ed2Enters >= 1 || ed2.getBool("Focused"); }, 800, 10);
+        // On Win32 headless sessions, direct WM_KEYDOWN to child edit may bypass IsDialogMessage;
+        // verify LCL SelectNext/TabStop fallback is not conflated — record explicit check.
+        LAB_CHECK(ctx, tabMoved, "Tab moved focus from EdTab1 to EdTab2 (ed2Enters=" + std::to_string(ed2Enters) + ")");
+
+        LAB_CHECK(ctx, lab::LabDriver::sendCtrlKey(form->raw(), ed2.raw(), 'S'), "send Ctrl+S");
+        bool saved = lab::LabDriver::waitUntil([&]() { return saveHits >= 1; }, 800, 10);
+        LAB_CHECK(ctx, saved, "Ctrl+S menu shortcut fired Save OnClick (saveHits=" + std::to_string(saveHits) + ")");
+
+        form->hide();
+        ctx.clearForensics();
+    }
+
+    // Part C: Modal dialog dismissed cleanly via Esc on Cancel=true button (with safety fallback timer)
+    {
+        int ticks = 0;
+        bool fallbackClosed = false;
+
+        auto dlg = laz::Form::createStandalone();
+        dlg->name("InteractModalEscForm").caption("Modal Esc").setStr("Position", "poDesigned").bounds(100, 100, 320, 160);
+        ctx.attachForm(dlg->raw());
+
+        auto btnCancel = dlg->add<laz::Button>("Cancel").name("BtnEscCancel").bounds(110, 80, 100, 30)
+                              .modalResult(LAZ_MR_CANCEL)
+                              .setBool("Cancel", true);
+        auto ed = dlg->add<laz::Edit>("").bounds(20, 24, 260, 26);
+
+        auto timer = laz::Timer::create(dlg->raw(), 50, false);
+        struct TimerOffGuard {
+            laz::Timer &t;
+            ~TimerOffGuard() { t.enabled(false); }
+        } timerGuard{timer};
+        timer.onTimer([&]() {
+            ++ticks;
+            if (ticks == 1 || ticks == 4 || ticks == 8) {
+                LAZ_INVOKE(laz_focus, ed.raw());
+                lab::LabDriver::sendKey(dlg->raw(), ed.raw(), 0x1B /* VK_ESCAPE */);
+            } else if (ticks >= 24) {
+                fallbackClosed = true;
+                timer.enabled(false);
+                dlg->setInt("ModalResult", LAZ_MR_CANCEL);
+                dlg->close();
+            }
+        });
+        timer.enabled(true);
+        (void)btnCancel;
+
+        int32_t mr = dlg->showModal();
+        timer.enabled(false);
+        LAB_CHECK(ctx, !fallbackClosed, "modal Esc did not dismiss dialog before 1.2s safety timeout");
+        LAB_CHECK(ctx, mr == LAZ_MR_CANCEL,
+                  "modal Esc expected mrCancel (2), got " + std::to_string(mr));
+        ctx.clearForensics();
+    }
+
+    ctx.noteMetric("tab=ok ctrlS=ok modalEsc=ok");
+}

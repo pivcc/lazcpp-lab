@@ -1,6 +1,7 @@
 #include "core/LabHarness.hpp"
 #include "core/LabDriver.hpp"
 #include "core/AbiCoverage.hpp"
+#include "core/PixelDiff.hpp"
 
 // Consume lightweight split headers added in lazcpp v1.2.0
 #include "lazcpp/widgets/grids.hpp"
@@ -512,4 +513,125 @@ LAB_TEST("feature_packs/inspect_positive_and_negative_selftest", ctx) {
     }
 
     ctx.noteMetric("negDetected=3/3(overlap,overflow,zero_size) falsePos=0 eventSlotFiltered=ok");
+}
+
+// FP7: Built-in 3rd-party plugin TLazLedGauge dedicated behavior, methods, event & pixel check
+LAB_TEST("feature_packs/laz_led_gauge_plugin", ctx) {
+    if (!sdkHasClass("TLazLedGauge")) {
+        ctx.xfail("TLazLedGauge plugin not registered in this SDK (e.g. -Preset minimal / -NoThirdParty)");
+    }
+
+    int thresholdHits = 0;
+    lab::TempDirGuard tmpDir("lazcpp_lab_fp7_gauge");
+
+    auto form = laz::Form::createStandalone();
+    form->name("FP7GaugeForm")
+         .caption("FP7 TLazLedGauge")
+         .borderStyle("bsNone")
+         .setStr("Position", "poDesigned")
+         .bounds(40, 40, 320, 120)
+         .clientSize(320, 120);
+    ctx.attachForm(form->raw());
+
+    auto gauge = laz::widgets::LazLedGauge::create(form->raw(), form->raw());
+    gauge.name("LedGauge")
+         .bounds(20, 30, 260, 44)
+         .minValue(0)
+         .maxValue(100)
+         .warnThreshold(80)
+         .showPercent(false)
+         .style("lsSegmented")
+         .position(0)
+         .onThresholdReached([&]() { ++thresholdHits; });
+
+    LAB_CHECK(ctx, gauge.peakValue() == 0, "initial PeakValue expected 0");
+    LAB_COVER_METHOD("LazLedGauge.PeakValue");
+
+    form->show();
+    lab::LabDriver::yield(6, 5);
+
+    // Move to 50% (below WarnThreshold=80): emerald green left half, dark unlit right half
+    gauge.position(50);
+    lab::LabDriver::yield(6, 5);
+    form->repaint();
+    lab::LabDriver::yield(2, 2);
+    LAB_CHECK(ctx, gauge.peakValue() == 50, "PeakValue expected 50, got " + std::to_string(gauge.peakValue()));
+    LAB_CHECK(ctx, thresholdHits == 0, "OnThresholdReached must not fire below threshold");
+
+    std::string p50 = lab::toUtf8(tmpDir.child("gauge_50.png"));
+    std::string p90 = lab::toUtf8(tmpDir.child("gauge_90.png"));
+    bool cap50Ok = laz::inspect::capturePng(*form, p50);
+    if (cap50Ok) {
+        lab::pixel::RgbaImage img50;
+        std::string err;
+        LAB_CHECK(ctx, lab::pixel::decodePngFile(p50, img50, err), "decode gauge_50.png: " + err);
+        double sx = 1.0, sy = 1.0;
+        if (lab::pixel::computeCaptureScale(img50, 320, 120, sx, sy)) {
+            auto litGreen = lab::pixel::sampleScaledRegionRgb(img50, sx, sy, 36, 40, 80, 24);
+            auto unlitDark = lab::pixel::sampleScaledRegionRgb(img50, sx, sy, 185, 40, 80, 24);
+            // FBarColor = $0081B910 (BGR -> R=16, G=185, B=129); unlit = $003C342E (BGR -> R=46, G=52, B=60)
+            LAB_CHECK(ctx, litGreen.g > litGreen.r + 30.0 && litGreen.g > unlitDark.g + 25.0,
+                      "expected lit emerald green left half vs dark right half (left G=" +
+                      std::to_string(litGreen.g) + " R=" + std::to_string(litGreen.r) +
+                      ", right G=" + std::to_string(unlitDark.g) + ")");
+        } else {
+            cap50Ok = false;
+        }
+    }
+
+    // Cross threshold to 90%: alert red in warn region + OnThresholdReached fires exactly once
+    gauge.position(90);
+    lab::LabDriver::yield(6, 5);
+    form->repaint();
+    lab::LabDriver::yield(2, 2);
+    LAB_CHECK(ctx, gauge.peakValue() == 90, "PeakValue expected 90, got " + std::to_string(gauge.peakValue()));
+    LAB_CHECK(ctx, thresholdHits == 1, "OnThresholdReached expected 1 hit, got " + std::to_string(thresholdHits));
+
+    bool cap90Ok = laz::inspect::capturePng(*form, p90);
+    if (cap90Ok) {
+        lab::pixel::RgbaImage img90;
+        std::string err;
+        LAB_CHECK(ctx, lab::pixel::decodePngFile(p90, img90, err), "decode gauge_90.png: " + err);
+        double sx = 1.0, sy = 1.0;
+        if (lab::pixel::computeCaptureScale(img90, 320, 120, sx, sy)) {
+            // InnerW=256, SegCount=20, Gap=2, SegW=10 -> SegX(I)=22+I*12; at 90% warn lit I=15..17 ([202,236])
+            auto warnRed = lab::pixel::sampleScaledRegionRgb(img90, sx, sy, 227, 40, 8, 24);
+            // FWarnColor = $00263CDC (BGR -> R=220, G=60, B=38)
+            LAB_CHECK(ctx, warnRed.r > warnRed.g + 60.0,
+                      "expected alert red warn segment at 90% (R=" + std::to_string(warnRed.r) +
+                      " G=" + std::to_string(warnRed.g) + ")");
+        } else {
+            cap90Ok = false;
+        }
+    }
+
+    // Drop to 30%: peak must hold at 90, threshold must NOT re-fire
+    gauge.position(30);
+    lab::LabDriver::yield(3, 3);
+    LAB_CHECK(ctx, gauge.peakValue() == 90, "PeakValue must hold at 90 after drop to 30");
+    LAB_CHECK(ctx, thresholdHits == 1, "OnThresholdReached must not re-fire when falling");
+
+    // ResetPeak brings peak back down to current Position (30)
+    gauge.resetPeak();
+    LAB_COVER_METHOD("LazLedGauge.ResetPeak");
+    LAB_CHECK(ctx, gauge.peakValue() == 30, "PeakValue after ResetPeak expected 30, got " + std::to_string(gauge.peakValue()));
+
+    // Style & ShowPercent & Dark/Light theme transitions must stay clean
+    for (const char *st : {"lsFlat", "lsRounded", "lsSegmented"}) {
+        gauge.style(st).showPercent(true);
+        lab::LabDriver::yield(2, 2);
+    }
+    form->applyDarkTheme(true);
+    lab::LabDriver::yield(3, 3);
+    form->applyDarkTheme(false);
+    lab::LabDriver::yield(3, 3);
+
+    auto rep = laz::inspect::checkLayout(*form);
+    LAB_CHECK(ctx, rep.ok(), "FP7 layout check failed:\n" + rep.toText());
+
+    gauge.clearEvent("OnThresholdReached");
+    ctx.noteMetric("peak=0->50->90->hold90->reset30 thresholdHits=1 cap50=" +
+                   std::string(cap50Ok ? "ok" : "skip") + " cap90=" + std::string(cap90Ok ? "ok" : "skip"));
+    form->hide();
+    ctx.clearForensics();
 }

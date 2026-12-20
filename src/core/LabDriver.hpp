@@ -358,6 +358,59 @@ public:
         return false;
 #endif
     }
+
+    static bool sendCtrlKey(LazHandle rootForm, LazHandle ctrl, char upperAlpha) {
+        if (!rootForm || !ctrl || upperAlpha < 'A' || upperAlpha > 'Z') return false;
+#ifdef _WIN32
+        HWND hw = reinterpret_cast<HWND>(LAZ_INVOKE(laz_get_hwnd, ctrl));
+        if (!hw) return false;
+        BYTE ks[256]{};
+        bool hadState = (GetKeyboardState(ks) != 0);
+        BYTE savedCtrl = ks[VK_CONTROL];
+        BYTE savedLCtrl = ks[VK_LCONTROL];
+        struct KbdRestoreGuard {
+            bool active;
+            BYTE savedC;
+            BYTE savedLC;
+            ~KbdRestoreGuard() {
+                if (active) {
+                    BYTE cur[256]{};
+                    if (GetKeyboardState(cur) != 0) {
+                        cur[VK_CONTROL] = savedC;
+                        cur[VK_LCONTROL] = savedLC;
+                        SetKeyboardState(cur);
+                    }
+                }
+            }
+        } guard{hadState, savedCtrl, savedLCtrl};
+        ks[VK_CONTROL] = 0x80;
+        ks[VK_LCONTROL] = 0x80;
+        if (hadState) SetKeyboardState(ks);
+        LRESULT res = SendMessageW(hw, WM_KEYDOWN, static_cast<WPARAM>(static_cast<unsigned char>(upperAlpha)), 1);
+        (void)res;
+        SendMessageW(hw, WM_KEYUP, static_cast<WPARAM>(static_cast<unsigned char>(upperAlpha)), 0xC0000001u);
+        yield(4, 2);
+        return true;
+#elif defined(LAZCPP_LAB_HAS_XTEST)
+        Display *dpy = XOpenDisplay(nullptr);
+        if (!dpy) return false;
+        KeyCode ctrlKc = XKeysymToKeycode(dpy, XK_Control_L);
+        KeySym ks = static_cast<KeySym>(upperAlpha + ('a' - 'A'));
+        KeyCode kc = XKeysymToKeycode(dpy, ks);
+        if (ctrlKc == 0 || kc == 0) { XCloseDisplay(dpy); return false; }
+        XTestFakeKeyEvent(dpy, ctrlKc, True, CurrentTime);
+        XTestFakeKeyEvent(dpy, kc, True, CurrentTime);
+        XTestFakeKeyEvent(dpy, kc, False, CurrentTime);
+        XTestFakeKeyEvent(dpy, ctrlKc, False, CurrentTime);
+        XFlush(dpy);
+        XCloseDisplay(dpy);
+        yield(6, 5);
+        return true;
+#else
+        (void)upperAlpha;
+        return false;
+#endif
+    }
 };
 
 } // namespace lab

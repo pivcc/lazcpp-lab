@@ -418,8 +418,12 @@ jobs:
         include:
           - os_label: win64
             runner: windows-latest
+          - os_label: win32
+            runner: windows-latest
           - os_label: linux-qt5
             runner: ubuntu-22.04
+          - os_label: macos-arm64
+            runner: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -446,6 +450,29 @@ jobs:
           Write-Host $out2
           if ($out1 -notmatch "lazcpp (1\.([2-9]|[1-9][0-9]+)|[2-9]\.)") { throw "Expected newer runtime version, got: $out1" }
 
+      - name: Win32 (x86) compile against v1.1.0, run against target DLL
+        if: matrix.os_label == 'win32'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $newTag = "${{ inputs.lazcpp_tag || 'v1.4.1' }}"
+          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-win64-win32.zip" -OutFile old.zip
+          Expand-Archive -Path old.zip -DestinationPath sdk-old -Force
+          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$newTag/lazcpp-$newTag-win64-win32.zip" -OutFile new.zip
+          Expand-Archive -Path new.zip -DestinationPath sdk-new -Force
+
+          $oldSdk = (Resolve-Path sdk-old).Path
+          cmake -S . -B build-abi -A Win32 -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$oldSdk"
+          cmake --build build-abi --config Release --target lab_bundle_smoke compat_c11_consumer
+
+          Copy-Item -Force sdk-new\x86\lazcpp.dll build-abi\Release\lazcpp.dll
+          $out1 = .\build-abi\Release\compat_c11_consumer.exe | Out-String
+          $out2 = .\build-abi\Release\lab_bundle_smoke.exe | Out-String
+          Write-Host $out1
+          Write-Host $out2
+          if ($out1 -notmatch "lazcpp (1\.([2-9]|[1-9][0-9]+)|[2-9]\.)") { throw "Expected newer runtime version, got: $out1" }
+
       - name: Linux Qt5 compile against v1.1.0, run against target .so
         if: matrix.os_label == 'linux-qt5'
         run: |
@@ -464,6 +491,26 @@ jobs:
           rm -rf sdk-old
           OUT1="$(env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb xvfb-run -a -s '-screen 0 1280x800x24' ./build-abi/compat_c11_consumer)"
           OUT2="$(env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb xvfb-run -a -s '-screen 0 1280x800x24' ./build-abi/lab_bundle_smoke)"
+          echo "$OUT1"
+          echo "$OUT2"
+          echo "$OUT1" | grep -qE "lazcpp (1\.([2-9]|[1-9][0-9]+)|[2-9]\.)"
+
+      - name: macOS arm64 compile against v1.1.0, run against target .dylib
+        if: matrix.os_label == 'macos-arm64'
+        run: |
+          set -euo pipefail
+          NEW_TAG="${{ inputs.lazcpp_tag || 'v1.4.1' }}"
+          mkdir -p sdk-old sdk-new
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-macos-arm64-cocoa.tar.gz" | tar -xz --strip-components=1 -C sdk-old
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${NEW_TAG}/lazcpp-${NEW_TAG}-macos-arm64-cocoa.tar.gz" | tar -xz --strip-components=1 -C sdk-new
+
+          cmake -S . -B build-abi -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$PWD/sdk-old"
+          cmake --build build-abi --target lab_bundle_smoke compat_c11_consumer
+
+          cp -f sdk-new/macos-arm64/liblazcpp.dylib build-abi/liblazcpp.dylib
+          rm -rf sdk-old
+          OUT1="$(DYLD_LIBRARY_PATH="$PWD/build-abi" ./build-abi/compat_c11_consumer)"
+          OUT2="$(DYLD_LIBRARY_PATH="$PWD/build-abi" ./build-abi/lab_bundle_smoke)"
           echo "$OUT1"
           echo "$OUT2"
           echo "$OUT1" | grep -qE "lazcpp (1\.([2-9]|[1-9][0-9]+)|[2-9]\.)"
