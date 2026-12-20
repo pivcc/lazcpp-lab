@@ -927,3 +927,106 @@ jobs:
           ./build/probe_exit_order --mode bad_dll_path
           ./build/lab_chaos_fuzz --seed 7 --steps 100 --fuzz-iters 1000
           ./build/lazcpp_lab --filter "contracts/*,lifecycle/*,abi/*,lfm/*,runtime_hazards/*"
+
+  # ==========================================================================
+  # Stage 2 Deep Sanitizers & libFuzzer (B-14): TSan, Win/Mac ASan, libFuzzer
+  # ==========================================================================
+  deep-sanitizers:
+    name: Deep Sanitizers (${{ matrix.label }})
+    if: github.event_name == 'schedule' || inputs.profile == 'deep'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x64 TSan (qt5)
+            kind: linux-tsan
+            runner: ubuntu-24.04
+          - label: Linux x64 libFuzzer (.lfm / TPF0)
+            kind: linux-libfuzzer
+            runner: ubuntu-24.04
+          - label: Windows x64 MSVC ASan
+            kind: win-asan
+            runner: windows-latest
+          - label: macOS arm64 Clang ASan
+            kind: mac-asan
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux TSan (AliveToken / postToUI / runOnUI / TLS storm)
+        if: matrix.kind == 'linux-tsan'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake libqt5pas1 xvfb libx11-dev libxtst-dev xauth
+          TAG="${{ inputs.lazcpp_tag || 'v1.4.1' }}"
+          mkdir -p sdk
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-qt5.tar.gz" \
+            | tar -xz --strip-components=1 -C sdk
+          cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZCPP_LINK_MODE=import -DLAZCPP_LAB_TSAN=ON -DCMAKE_PREFIX_PATH="$PWD/sdk"
+          cmake --build build-tsan --target lazcpp_lab
+          TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:ignore_noninstrumented_modules=1:suppressions=$PWD/scripts/tsan.supp" \
+            env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
+            ./build-tsan/lazcpp_lab --filter "abi/multithread*,abi/worker_thread*,runtime_hazards/*"
+
+      - name: Linux libFuzzer (.lfm & TPF0 coverage-guided fuzzing)
+        if: matrix.kind == 'linux-libfuzzer'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake clang libqt5pas1 xvfb libx11-dev libxtst-dev xauth
+          TAG="${{ inputs.lazcpp_tag || 'v1.4.1' }}"
+          mkdir -p sdk "$RUNNER_TEMP/lfm_corpus"
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-qt5.tar.gz" \
+            | tar -xz --strip-components=1 -C sdk
+          printf 'object F: TForm\n  Width = 300\n  Height = 200\n  object B: TButton\n    Caption = '\''OK'\''\n  end\nend\n' > "$RUNNER_TEMP/lfm_corpus/basic.lfm"
+          printf 'object SeedF: TForm\n  Width = #00\n  Height = 200\n  object B1: TButton\n    Caption = ('\''hi'\''\n (end\nend\n' > "$RUNNER_TEMP/lfm_corpus/lab18.lfm"
+          printf 'object end: TButton\n  Caption = '\''ok'\''\nend\n' > "$RUNNER_TEMP/lfm_corpus/named_end.lfm"
+          python3 -c "import pathlib,sys; p=pathlib.Path(sys.argv[1]); s=lambda t: bytes([len(t)])+t.encode(); p.write_bytes(b'TPF0'+s('TForm')+s('F')+s('Caption')+b'\x06'+s('Hi')+b'\x00\x00')" "$RUNNER_TEMP/lfm_corpus/seed.tpf0"
+          cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_COMPILER=clang++ -DLAZCPP_LINK_MODE=import \
+            -DLAZCPP_LAB_ENABLE_LIBFUZZER=ON -DCMAKE_PREFIX_PATH="$PWD/sdk"
+          cmake --build build-fuzz --target fuzz_lfm_load
+          ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
+            env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
+            ./build-fuzz/fuzz_lfm_load "$RUNNER_TEMP/lfm_corpus" -max_total_time=15 -max_len=4096 -timeout=5 -rss_limit_mb=2048
+
+      - name: Windows x64 MSVC ASan
+        if: matrix.kind == 'win-asan'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = "${{ inputs.lazcpp_tag || 'v1.4.1' }}"
+          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
+          Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
+          $sdkDir = (Resolve-Path sdk).Path
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsDir = & $vswhere -latest -property installationPath
+          $asanDll = Get-ChildItem (Join-Path $vsDir 'VC\Tools\MSVC') -Filter 'clang_rt.asan_dynamic-x86_64.dll' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'Hostx64\\x64' } |
+            Sort-Object { if ($_.FullName -match 'MSVC\\(\d+\.\d+\.\d+)\\') { [version]$Matches[1] } else { [version]'0.0.0' } } -Descending |
+            Select-Object -First 1
+          if (-not $asanDll) { throw 'clang_rt.asan_dynamic-x86_64.dll not found in MSVC installation' }
+          cmake -S . -B build-asan -A x64 -DLAZCPP_LINK_MODE=import -DLAZCPP_LAB_SANITIZE=ON -DCMAKE_PREFIX_PATH="$sdkDir"
+          cmake --build build-asan --config RelWithDebInfo --target lazcpp_lab lab_chaos_fuzz
+          Copy-Item -Force $asanDll.FullName build-asan\RelWithDebInfo\
+          $env:ASAN_OPTIONS = "halt_on_error=1:detect_leaks=0:windows_hook_legacy_allocators=0"
+          .\build-asan\RelWithDebInfo\lazcpp_lab.exe --filter "contracts/*,lifecycle/*,abi/*,lfm/*,runtime_hazards/*" --cycles 6
+          .\build-asan\RelWithDebInfo\lab_chaos_fuzz.exe --seed 7 --steps 200 --fuzz-iters 500
+
+      - name: macOS arm64 Clang ASan + UBSan
+        if: matrix.kind == 'mac-asan'
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.lazcpp_tag || 'v1.4.1' }}"
+          mkdir -p sdk
+          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-macos-arm64-cocoa.tar.gz" \
+            | tar -xz --strip-components=1 -C sdk
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZCPP_LINK_MODE=import -DLAZCPP_LAB_SANITIZE=ON -DCMAKE_PREFIX_PATH="$PWD/sdk"
+          cmake --build build-asan --target lazcpp_lab lab_chaos_fuzz
+          ASAN_OPTIONS="detect_leaks=0:handle_segv=0" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
+            ./build-asan/lazcpp_lab --filter "contracts/*,lifecycle/*,abi/*,lfm/*,runtime_hazards/*" --cycles 6
+          ASAN_OPTIONS="detect_leaks=0:handle_segv=0" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
+            ./build-asan/lab_chaos_fuzz --seed 7 --steps 200 --fuzz-iters 500
