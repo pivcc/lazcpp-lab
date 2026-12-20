@@ -6,7 +6,7 @@
 # structures (CallbackBox, AliveToken, RuntimeState, postToUI, worker TLS) stay
 # fully active.
 race:runOnUIImpl
-# GCC/Clang inline runOnUIImpl's local Ctx::invoke into lab_test_fn_193 (abi/worker_thread_run_on_ui).
-# Keeping suppression scoped to lab_test_fn_193 leaves multithread_async_alivetoken_and_exception_storm
-# and all runtime_hazards/* tests 100% unsuppressed.
-race:lab_test_fn_193
+# GCC/Clang inline runOnUIImpl's local Ctx::invoke into a bare `invoke` callback called by
+# uninstrumented liblazcpp.so; TSan cannot see FPC's TEventObject happens-before edge.
+# Tracked for a permanent std::atomic release/acquire fence in lazcpp v1.5.0.
+called_from_lib:liblazcpp.so
