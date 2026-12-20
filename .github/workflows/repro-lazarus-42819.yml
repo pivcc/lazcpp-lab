@@ -1,0 +1,97 @@
+name: Repro Lazarus #42819 (Pure Pascal, Unpatched 4.4)
+
+on:
+  push:
+    branches: [repro/lazarus-42819]
+  workflow_dispatch:
+
+env:
+  LAZARUS_VERSION: '4.4'
+  FPC_VERSION: '3.2.2'
+
+jobs:
+  repro-42819-macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Lazarus 4.4 & FPC installer (macOS arm64)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/lazarus-4.4
+            ~/.cache/laz-repro
+          key: lazarus-${{ env.LAZARUS_VERSION }}-fpc-${{ env.FPC_VERSION }}-macos-arm64-v1
+
+      - name: Install FPC 3.2.2 & official unpatched Lazarus 4.4
+        run: |
+          set -euo pipefail
+          BASE="https://sourceforge.net/projects/lazarus/files/Lazarus%20macOS%20aarch64/Lazarus%20${LAZARUS_VERSION}"
+          mkdir -p "$HOME/.cache/laz-repro"
+          FPC_DMG="$HOME/.cache/laz-repro/fpc-${FPC_VERSION}.dmg"
+          if [[ ! -f "$FPC_DMG" ]]; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A "Wget/1.21" -o "$FPC_DMG" "$BASE/fpc-${FPC_VERSION}.intelarm64-macosx.dmg/download"
+          fi
+          hdiutil attach "$FPC_DMG" -nobrowse -mountpoint /Volumes/FPCMount
+          PKG="$(find /Volumes/FPCMount -maxdepth 2 \( -name '*.mpkg' -o -name '*.pkg' \) | head -n 1)"
+          sudo installer -pkg "$PKG" -target /
+          hdiutil detach /Volumes/FPCMount
+
+          if [[ ! -d "$HOME/lazarus-4.4" ]] || [[ -z "$(find "$HOME/lazarus-4.4" -maxdepth 3 -name lazbuild -type f 2>/dev/null)" ]]; then
+            LAZ_ZIP="/tmp/lazarus-darwin-aarch64-4.4.zip"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A "Wget/1.21" -o "$LAZ_ZIP" "$BASE/lazarus-darwin-aarch64-4.4.zip/download"
+            mkdir -p "$HOME/lazarus-4.4"
+            unzip -q "$LAZ_ZIP" -d "$HOME/lazarus-4.4"
+            rm -f "$LAZ_ZIP"
+          fi
+
+      - name: Build and run pure-Pascal repro (A=Free, B=Release+Idle, C=Release+FIFO, D=ReleaseOnly)
+        run: |
+          set -euo pipefail
+          brew install lld >/dev/null
+          LAZBUILD_FOUND="$(find "$HOME/lazarus-4.4" -maxdepth 3 -name lazbuild -type f | head -n 1)"
+          LAZ_ROOT="$(dirname "$LAZBUILD_FOUND")"
+          echo "LAZ_ROOT=$LAZ_ROOT"
+
+          mkdir -p /tmp/repro42819/ldshim
+          cat > /tmp/repro42819/ldshim/ld <<'SHIM'
+          #!/bin/bash
+          args=()
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              -order_file) shift $(( $# >= 2 ? 2 : $# )) ;;
+              -no_dead_strip_inits_and_terms) shift ;;
+              -multiply_defined) shift $(( $# >= 2 ? 2 : $# )) ;;
+              -macosx_version_min|-macos_version_min) args+=(-platform_version macos "$2" "$2"); shift 2 ;;
+              *) args+=("$1"); shift ;;
+            esac
+          done
+          exec /opt/homebrew/opt/lld/bin/ld64.lld "${args[@]}"
+          SHIM
+          chmod +x /tmp/repro42819/ldshim/ld
+
+          fpc -Paarch64 -Tdarwin -MObjFPC -Scghi -gl -gw -O1 \
+            -dLCL -dLCLcocoa -dcocoa -dNoCarbon \
+            -k-weak_framework -kAppKit \
+            -k-weak_framework -kUserNotifications \
+            -FD/tmp/repro42819/ldshim \
+            -Fu"$LAZ_ROOT/lcl/units/aarch64-darwin/cocoa" \
+            -Fu"$LAZ_ROOT/lcl/units/aarch64-darwin" \
+            -Fu"$LAZ_ROOT/components/freetype/lib/aarch64-darwin" \
+            -Fu"$LAZ_ROOT/components/lazutils/lib/aarch64-darwin" \
+            -Fu"$LAZ_ROOT/packager/units/aarch64-darwin" \
+            -FU/tmp/repro42819 -FE/tmp/repro42819 \
+            repro/lazarus-42819/repro42819.lpr
+
+          echo "=== SUMMARY ==="
+          for m in A_free B_release_idle C_release_fifo D_release_only; do
+            echo "============================== $m =============================="
+            set +e
+            /tmp/repro42819/repro42819 "$m"
+            RC=$?
+            set -e
+            echo "EXIT_CODE=$RC"
+            if [[ "$RC" -ne 0 ]]; then
+              lldb --batch -o "run" -k "bt 15" -k "quit" -- /tmp/repro42819/repro42819 "$m" || true
+            fi
+          done
