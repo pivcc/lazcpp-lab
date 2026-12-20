@@ -83,15 +83,29 @@ jobs:
             -FU/tmp/repro42819 -FE/tmp/repro42819 \
             repro/lazarus-42819/repro42819.lpr
 
+          # macOS 15 VM default is Overlay (1); force Legacy (0) for this job only and restore on exit.
+          OLD_SB="$(defaults read -g AppleShowScrollBars 2>/dev/null || echo "__UNSET__")"
+          restore_sb() {
+            if [[ "$OLD_SB" == "__UNSET__" ]]; then
+              defaults delete -g AppleShowScrollBars 2>/dev/null || true
+            else
+              defaults write -g AppleShowScrollBars -string "$OLD_SB" 2>/dev/null || true
+            fi
+          }
+          trap restore_sb EXIT
+          defaults write -g AppleShowScrollBars -string Always
+          echo "AppleShowScrollBars=$(defaults read -g AppleShowScrollBars)"
+
           echo "=== SUMMARY ==="
           for m in A_free B_release_idle C_release_fifo D_release_only; do
             echo "============================== $m =============================="
             set +e
-            /tmp/repro42819/repro42819 "$m" -AppleShowScrollBars Always
+            perl -e 'alarm 20; exec @ARGV' -- /tmp/repro42819/repro42819 "$m"
             RC=$?
             set -e
             echo "EXIT_CODE=$RC"
-            if [[ "$RC" -ne 0 ]]; then
-              lldb --batch -o "run" -k "bt 15" -k "quit" -- /tmp/repro42819/repro42819 "$m" -AppleShowScrollBars Always || true
+            if [[ "$RC" -ge 128 || "$RC" -eq 216 || "$RC" -eq 217 ]]; then
+              perl -e 'alarm 30; exec @ARGV' -- \
+                lldb --batch -o "run" -k "bt 15" -k "quit" -- /tmp/repro42819/repro42819 "$m" || true
             fi
           done

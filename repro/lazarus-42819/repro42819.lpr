@@ -14,6 +14,7 @@ var
   Style: NSInteger;
 begin
   Application.Initialize;
+  Application.CaptureExceptions := False;
   Style := NSScroller.preferredScrollerStyle;
   WriteLn('CASE=', Mode, ' preferredScrollerStyle=', Style,
           ' (0=Legacy, 1=Overlay)');
