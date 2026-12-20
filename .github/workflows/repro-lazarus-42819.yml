@@ -87,11 +87,11 @@ jobs:
           for m in A_free B_release_idle C_release_fifo D_release_only; do
             echo "============================== $m =============================="
             set +e
-            /tmp/repro42819/repro42819 "$m"
+            /tmp/repro42819/repro42819 "$m" -AppleShowScrollBars Always
             RC=$?
             set -e
             echo "EXIT_CODE=$RC"
             if [[ "$RC" -ne 0 ]]; then
-              lldb --batch -o "run" -k "bt 15" -k "quit" -- /tmp/repro42819/repro42819 "$m" || true
+              lldb --batch -o "run" -k "bt 15" -k "quit" -- /tmp/repro42819/repro42819 "$m" -AppleShowScrollBars Always || true
             fi
           done
