@@ -6,7 +6,7 @@
 # structures (CallbackBox, AliveToken, RuntimeState, postToUI, worker TLS) stay
 # fully active.
 race:runOnUIImpl
-# GCC/Clang inline runOnUIImpl's local Ctx::invoke into a bare `invoke` callback called by
-# uninstrumented liblazcpp.so; TSan cannot see FPC's TEventObject happens-before edge.
+# GCC/Clang emit runOnUIImpl's local Ctx::invoke as bare `invoke` called from uninstrumented
+# liblazcpp.so; TSan cannot see FPC's TEventObject happens-before edge.
 # Tracked for a permanent std::atomic release/acquire fence in lazcpp v1.5.0.
-called_from_lib:liblazcpp.so
+race:^invoke$

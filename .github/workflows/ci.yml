@@ -1038,7 +1038,8 @@ jobs:
               tail -n 30 out/mac_chaos.log >&2 || true
               echo "=== lldb backtrace ===" >&2
               ASAN_OPTIONS="detect_leaks=0:handle_segv=0" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
-                lldb --batch -o run -o "register read pc lr fp sp" -o "image lookup -a \$lr" -o "bt 30" -o quit -- ./build-asan/lab_chaos_fuzz --seed 7 --steps 200 --fuzz-iters 500 >&2 || true
+                lldb --batch -o "run" -k "register read pc lr fp sp" -k "bt all" -k "image lookup -a \$lr" -k "memory read -f x -c 16 \$sp" -k "quit" \
+                  -- ./build-asan/lab_chaos_fuzz --seed 7 --steps 200 --fuzz-iters 500 >&2 || true
               exit 1
             }
 
