@@ -1,0 +1,122 @@
+name: Upstream Lazarus main Verification (TLabel AutoSize SIGFPE)
+
+on:
+  push:
+    paths:
+      - 'upstream-repros/lazarus-label-bounds/**'
+      - '.github/workflows/upstream-verify-label-bounds.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-label-bounds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FPC, Qt5, and GTK2 dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y fpc libqt5pas-dev libqt5pas1 libgtk2.0-dev xvfb gdb git python3
+
+      - name: Clone and build Lazarus main (BEFORE)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/lazarus/lazarus.git /tmp/lazarus-main
+          echo "LAZ_MAIN_SHA=$(git -C /tmp/lazarus-main rev-parse HEAD)" | tee -a "$GITHUB_ENV"
+          echo "FPC_VER=$(fpc -iV)" | tee -a "$GITHUB_ENV"
+          make -C /tmp/lazarus-main lazbuild PP="$(command -v fpc)"
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main /tmp/lazarus-main/lcl/lclbase.lpk
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=qt5 /tmp/lazarus-main/lcl/interfaces/lcl.lpk
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=gtk2 /tmp/lazarus-main/lcl/interfaces/lcl.lpk
+
+      - name: Compile and run BEFORE (Qt5 + GTK2)
+        run: |
+          set -euo pipefail
+          LAZ=/tmp/lazarus-main
+          CPU=$(fpc -iTP)
+          OS=$(fpc -iTO)
+          echo "=== Environment: Lazarus main ${LAZ_MAIN_SHA} | FPC ${FPC_VER} ==="
+
+          for WS in qt5 gtk2; do
+            OUT="/tmp/repro_label_bounds_${WS}_before"
+            fpc -Mobjfpc -Sh -gl -O1 \
+              -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+              -Fu"$LAZ/lcl/units/${CPU}-${OS}/${WS}" \
+              -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+              -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+              -dLCL -d"LCL${WS}" \
+              upstream-repros/lazarus-label-bounds/repro_label_bounds.lpr -o"$OUT"
+
+            echo "=== BEFORE [${WS}] ==="
+            set +e
+            if [ "$WS" = "qt5" ]; then
+              env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb \
+                xvfb-run -a -s "-screen 0 1024x768x24" timeout 15 "$OUT"
+            else
+              env -u WAYLAND_DISPLAY GDK_BACKEND=x11 \
+                xvfb-run -a -s "-screen 0 1024x768x24" timeout 15 "$OUT"
+            fi
+            RC=$?
+            set -e
+            echo "BEFORE_${WS}_EXIT=${RC} (136=SIGFPE)"
+          done
+
+      - name: Apply minimal clamp patch in customlabel.inc and verify AFTER (Qt5 + GTK2)
+        run: |
+          set -euo pipefail
+          LAZ=/tmp/lazarus-main
+          CPU=$(fpc -iTP)
+          OS=$(fpc -iTO)
+
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("/tmp/lazarus-main/lcl/include/customlabel.inc")
+          s = p.read_text(encoding="utf-8")
+          old = (
+              "    DoDrawText(R, Flags);\n"
+              "    SelectObject(DC, OldFont);\n"
+              "    NeededWidth := R.Right - R.Left;\n"
+              "    NeededHeight := R.Bottom - R.Top;"
+          )
+          new = (
+              "    DoDrawText(R, Flags);\n"
+              "    SelectObject(DC, OldFont);\n"
+              "    NeededWidth := R.Right - R.Left;\n"
+              "    NeededHeight := R.Bottom - R.Top;\n"
+              "    if NeededWidth > cMaxLabelSize then NeededWidth := cMaxLabelSize;\n"
+              "    if NeededHeight > cMaxLabelSize then NeededHeight := cMaxLabelSize;"
+          )
+          assert s.count(old) == 1, f"expected 1 match, got {s.count(old)}"
+          p.write_text(s.replace(old, new, 1), encoding="utf-8")
+          PY
+          git -C "$LAZ" diff lcl/include/customlabel.inc
+
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main /tmp/lazarus-main/lcl/lclbase.lpk
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=qt5 /tmp/lazarus-main/lcl/interfaces/lcl.lpk
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=gtk2 /tmp/lazarus-main/lcl/interfaces/lcl.lpk
+
+          for WS in qt5 gtk2; do
+            OUT="/tmp/repro_label_bounds_${WS}_after"
+            fpc -Mobjfpc -Sh -gl -O1 \
+              -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+              -Fu"$LAZ/lcl/units/${CPU}-${OS}/${WS}" \
+              -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+              -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+              -dLCL -d"LCL${WS}" \
+              upstream-repros/lazarus-label-bounds/repro_label_bounds.lpr -o"$OUT"
+
+            echo "=== AFTER [${WS}] ==="
+            if [ "$WS" = "qt5" ]; then
+              env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb \
+                xvfb-run -a -s "-screen 0 1024x768x24" timeout 15 "$OUT" | tee "/tmp/after_${WS}.log"
+            else
+              env -u WAYLAND_DISPLAY GDK_BACKEND=x11 \
+                xvfb-run -a -s "-screen 0 1024x768x24" timeout 15 "$OUT" | tee "/tmp/after_${WS}.log"
+            fi
+            grep -q "LABEL_AUTOSIZE_SURVIVED" "/tmp/after_${WS}.log"
+          done
