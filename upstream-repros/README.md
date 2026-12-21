@@ -12,7 +12,8 @@ Standalone, pure-Pascal minimal reproducers for verified upstream Lazarus / FPC 
 - `lazarus-42820/repro_42820.lpr` — [lazarus#42820](https://gitlab.com/freepascal.org/lazarus/lazarus/-/work_items/42820) (`LRSObjectTextToBinary`, [`upstream-verify-main.yml`](../.github/workflows/upstream-verify-main.yml))
 - `lazarus-bmp-dib/repro_bmp_dib.lpr` — [lazarus#42823](https://gitlab.com/freepascal.org/lazarus/lazarus/-/work_items/42823) (`TLazReaderDIB`, [`upstream-verify-main.yml`](../.github/workflows/upstream-verify-main.yml))
 - `lazarus-qt-checks/repro_qt_checks.lpr` — Qt5 `TListView.ViewStyle` (`LAB-12`) & `TQtLineEdit.setText` UAF (`LAB-27`) ([`upstream-verify-main.yml`](../.github/workflows/upstream-verify-main.yml))
-- `fpc-gif-lzw/repro_gif_lzw.lpr` — [fpc#42244](https://gitlab.com/freepascal.org/fpc/source/-/work_items/42244) pure-FPC `TFPReaderGif` 57B LZW heap corruption & 24B/34B `SkipBlock` hangs ([`upstream-verify-fpc.yml`](../.github/workflows/upstream-verify-fpc.yml), [Run `50799974387`](https://github.com/pivcc/lazcpp-lab/actions/runs/50799974387))
+- `fpc-gif-lzw/repro_gif_lzw.lpr` — [fpc#42244](https://gitlab.com/freepascal.org/fpc/source/-/work_items/42244) (**fixed** in [`72905f10`](https://gitlab.com/freepascal.org/fpc/source/-/commit/72905f102950215681b5dd634e2a81d321a6b160)) pure-FPC `TFPReaderGif` 57B LZW heap corruption & 24B/34B `SkipBlock` hangs ([`upstream-verify-fpc.yml`](../.github/workflows/upstream-verify-fpc.yml), [Run `50799974387`](https://github.com/pivcc/lazcpp-lab/actions/runs/50799974387))
+- `lazarus-label-bounds/repro_label_bounds.lpr` — `TLabel.AutoSize` → `TControl.DoSetBounds` `EDivByZero` / `RAISEGDBEXCEPTION` on Qt5 & GTK2 ([`upstream-verify-label-bounds.yml`](../.github/workflows/upstream-verify-label-bounds.yml), [Run `50825097297`](https://github.com/pivcc/lazcpp-lab/actions/runs/50825097297))
 
 ## Convention for New Upstream Repros
 

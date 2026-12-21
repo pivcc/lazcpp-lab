@@ -573,7 +573,46 @@ LAB_TEST("graphics/v150_hardening_regression", ctx) {
     LAB_CHECK(ctx, LAZ_INVOKE0(laz_last_error_code) == LAZ_ERR_INVALID,
               "LAB-31 laz_set_client_size >100000 must set LAZ_ERR_INVALID");
 
-    ctx.noteMetric("bmpNeg=5/5 pnmNeg=4/4 pnmOk=1/1 gifNeg=5/5 gifOk=1/1 endUpdate=2/2 ordBounds=ok dimGuard=ok errHook=ok");
+    // LAB-31/LAB-32 (v1.5.3): 64 MP area limit (blocks 16384x65535 4 GiB Qt QPixmap OOM),
+    // signed coords, TSizeConstraints area, TFont caps, TColor preserved, and TLabel AutoSize SIGFPE.
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "Color", static_cast<int64_t>(0x8000000Fu)) == LAZ_OK,
+              "LAB-29/v1.5.3 clBtnFace TColor 0x8000000F must return LAZ_OK");
+    LAZ_INVOKE0(laz_clear_error);
+    LAZ_INVOKE(laz_set_bounds, form->raw(), 0, 0, 16384, 65535);
+    LAB_CHECK(ctx, LAZ_INVOKE0(laz_last_error_code) == LAZ_ERR_INVALID,
+              "LAB-31/v1.5.3 16384x65535 >64MP must set LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "Left", -2147483648LL) == LAZ_ERR_INVALID,
+              "LAB-31/v1.5.3 Left=INT32_MIN must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "Constraints.MinWidth", 16384) == LAZ_OK,
+              "LAB-31/v1.5.3 Constraints.MinWidth=16384 must return LAZ_OK");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "Constraints.MinHeight", 65535) == LAZ_ERR_INVALID,
+              "LAB-31/v1.5.3 Constraints.MinWidth*MinHeight >64MP must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "Constraints.MinWidth", 0) == LAZ_OK,
+              "LAB-31/v1.5.3 reset Constraints.MinWidth=0 must return LAZ_OK");
+    {
+        LazHandle lbl = LAZ_INVOKE(laz_create_control, "TLabel", form->raw(), form->raw());
+        LAB_CHECK(ctx, lbl != nullptr, "LAB-32 TLabel create failed");
+        const std::string longA(4096, 'A');
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, lbl, "Font.Size", 50) == LAZ_OK,
+                  "LAB-32 TLabel Font.Size=50 must return LAZ_OK");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, lbl, "Caption", longA.c_str()) == LAZ_ERR_INVALID,
+                  "LAB-32 TLabel single-line 4096A@50pt must return LAZ_ERR_INVALID");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, lbl, "WordWrap", 1) == LAZ_OK,
+                  "LAB-32 TLabel WordWrap=1 must return LAZ_OK");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, lbl, "Caption", longA.c_str()) == LAZ_ERR_INVALID,
+                  "LAB-32 TLabel WordWrap unbroken 4096A@50pt must return LAZ_ERR_INVALID");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, lbl, "Font.Size", 4294967295LL) == LAZ_ERR_INVALID,
+                  "LAB-32 TLabel Font.Size=UINT32_MAX must return LAZ_ERR_INVALID");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, lbl, "Font.Size", 30000) == LAZ_ERR_INVALID,
+                  "LAB-32 TLabel Font.Size=30000 must return LAZ_ERR_INVALID");
+        LazHandle le = LAZ_INVOKE(laz_create_control, "TLabeledEdit", form->raw(), form->raw());
+        if (le) {
+            LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, le, "EditLabel.Font.Size", 30000) == LAZ_ERR_INVALID,
+                      "LAB-32 TLabeledEdit.EditLabel.Font.Size=30000 must return LAZ_ERR_INVALID");
+        }
+    }
+
+    ctx.noteMetric("bmpNeg=5/5 pnmNeg=4/4 pnmOk=1/1 gifNeg=5/5 gifOk=1/1 endUpdate=2/2 ordBounds=ok dimGuard=ok labelGuard=ok errHook=ok");
     form->hide();
     ctx.clearForensics();
 }
