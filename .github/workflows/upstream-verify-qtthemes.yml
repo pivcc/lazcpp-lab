@@ -1,0 +1,114 @@
+name: Upstream Lazarus main Verification (qtthemes Mismatched new/delete)
+
+on:
+  push:
+    paths:
+      - 'upstream-repros/lazarus-qtthemes-mismatch/**'
+      - '.github/workflows/upstream-verify-qtthemes.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-qtthemes-qt5:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FPC, Qt5, Xvfb, and Valgrind
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y fpc libqt5pas-dev libqt5pas1 xvfb valgrind git python3
+
+      - name: Clone and build Lazarus main (Qt5)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/lazarus/lazarus.git /tmp/lazarus-main
+          echo "LAZ_MAIN_SHA=$(git -C /tmp/lazarus-main rev-parse HEAD)" | tee -a "$GITHUB_ENV"
+          echo "FPC_VER=$(fpc -iV)" | tee -a "$GITHUB_ENV"
+          make -C /tmp/lazarus-main lazbuild PP="$(command -v fpc)"
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main /tmp/lazarus-main/lcl/lclbase.lpk
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=qt5 /tmp/lazarus-main/lcl/interfaces/lcl.lpk
+
+      - name: Run BEFORE under Valgrind
+        run: |
+          set -euo pipefail
+          LAZ=/tmp/lazarus-main
+          CPU=$(fpc -iTP)
+          OS=$(fpc -iTO)
+          echo "=== Environment: Lazarus main ${LAZ_MAIN_SHA} | FPC ${FPC_VER} ==="
+          fpc -Mobjfpc -Sh -gl -O1 \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}/qt5" \
+            -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+            -dLCL -dLCLqt5 \
+            upstream-repros/lazarus-qtthemes-mismatch/repro_qtthemes.lpr -o/tmp/repro_qtthemes_before
+
+          echo "=== BEFORE [valgrind qt5] ==="
+          set +e
+          env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb \
+            xvfb-run -a -s "-screen 0 800x600x24" \
+            valgrind --leak-check=no --num-callers=12 --log-file=/tmp/vg_before.log \
+            /tmp/repro_qtthemes_before
+          RC=$?
+          set -e
+          echo "BEFORE_EXIT=${RC}"
+          grep -A 12 -E "Mismatched free|Mismatched new" /tmp/vg_before.log || {
+            echo "No mismatch line found in Valgrind log; tail:"
+            tail -n 60 /tmp/vg_before.log
+          }
+          echo "BEFORE_MISMATCH_COUNT=$(grep -c 'Mismatched ' /tmp/vg_before.log || true)"
+
+      - name: Apply 1-line fix in qt5/qtthemes.pas and verify AFTER under Valgrind
+        run: |
+          set -euo pipefail
+          LAZ=/tmp/lazarus-main
+          CPU=$(fpc -iTP)
+          OS=$(fpc -iTO)
+
+          python3 - <<'PY'
+          from pathlib import Path
+          for ws in ("qt5", "qt6"):
+              p = Path(f"/tmp/lazarus-main/lcl/interfaces/{ws}/qtthemes.pas")
+              s = p.read_text(encoding="utf-8")
+              old = (
+                  "          if (Element.ControlElement = QStyleCE_SizeGrip) then\n"
+                  "            QStyleOptionSizeGrip_Destroy(QStyleOptionSizeGripH(opt))\n"
+                  "          else\n"
+                  "            QStyleOption_Destroy(opt);"
+              )
+              new = (
+                  "          if (Element.ControlElement = QStyleCE_SizeGrip) then\n"
+                  "            QStyleOptionSizeGrip_Destroy(QStyleOptionSizeGripH(opt))\n"
+                  "          else\n"
+                  "            QStyleOptionComplex_Destroy(QStyleOptionComplexH(opt));"
+              )
+              assert s.count(old) == 1, f"{ws}: expected 1 match, got {s.count(old)}"
+              p.write_text(s.replace(old, new, 1), encoding="utf-8")
+          PY
+          git -C "$LAZ" diff lcl/interfaces/qt5/qtthemes.pas lcl/interfaces/qt6/qtthemes.pas
+
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=qt5 /tmp/lazarus-main/lcl/interfaces/lcl.lpk
+          fpc -Mobjfpc -Sh -gl -O1 \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}/qt5" \
+            -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+            -dLCL -dLCLqt5 \
+            upstream-repros/lazarus-qtthemes-mismatch/repro_qtthemes.lpr -o/tmp/repro_qtthemes_after
+
+          echo "=== AFTER [valgrind qt5] ==="
+          env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb \
+            xvfb-run -a -s "-screen 0 800x600x24" \
+            valgrind --leak-check=no --num-callers=12 --log-file=/tmp/vg_after.log \
+            /tmp/repro_qtthemes_after
+          AFTER_MISMATCH=$(grep -c 'Mismatched ' /tmp/vg_after.log || true)
+          echo "AFTER_MISMATCH_COUNT=${AFTER_MISMATCH}"
+          if [ "${AFTER_MISMATCH}" -ne 0 ]; then
+            grep -A 12 'Mismatched ' /tmp/vg_after.log
+            exit 1
+          fi
