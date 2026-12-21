@@ -385,6 +385,86 @@ LAB_TEST("graphics/image_formats_and_error_paths", ctx) {
     ctx.clearForensics();
 }
 
+// G3b: v1.5.0 hardening regression (dynamically generated malformed BMPs, unpaired EndUpdate, B-05 error hook)
+LAB_TEST("graphics/v150_hardening_regression", ctx) {
+    lab::TempDirGuard tmpDir("lazcpp_lab_v150_bmp");
+
+    auto writeMalBmp = [](const std::filesystem::path &path, uint32_t w, uint32_t h,
+                          uint16_t bpp, uint32_t clrUsed, uint32_t comp) {
+        std::vector<uint8_t> d;
+        auto pushU16 = [&](uint16_t v) {
+            d.push_back(static_cast<uint8_t>(v & 0xFFu));
+            d.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+        };
+        auto pushU32 = [&](uint32_t v) {
+            d.push_back(static_cast<uint8_t>(v & 0xFFu));
+            d.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+            d.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+            d.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+        };
+        d.push_back('B'); d.push_back('M');
+        pushU32(70); pushU16(0); pushU16(0); pushU32(54);
+        pushU32(40); pushU32(w); pushU32(h); pushU16(1); pushU16(bpp);
+        pushU32(comp); pushU32(16); pushU32(2835); pushU32(2835);
+        pushU32(clrUsed); pushU32(0);
+        d.resize(70, 0);
+        std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char *>(d.data()), static_cast<std::streamsize>(d.size()));
+        return ofs.good();
+    };
+
+    auto oomPath   = tmpDir.child("oom.bmp");
+    auto minhPath  = tmpDir.child("minh.bmp");
+    auto clrPath   = tmpDir.child("clr.bmp");
+    auto bf24Path  = tmpDir.child("bf24.bmp");
+    auto spoofPath = tmpDir.child("spoof.png");
+
+    LAB_CHECK(ctx, writeMalBmp(oomPath,   2u, 1191182338u, 24, 0u,     0u), "write oom.bmp");
+    LAB_CHECK(ctx, writeMalBmp(minhPath,  2u, 0x80000000u, 24, 0u,     0u), "write minh.bmp");
+    LAB_CHECK(ctx, writeMalBmp(clrPath,   2u, 2u,          1,  99999u, 0u), "write clr.bmp");
+    LAB_CHECK(ctx, writeMalBmp(bf24Path,  2u, 2u,          24, 0u,     3u), "write bf24.bmp");
+    LAB_CHECK(ctx, writeMalBmp(spoofPath, 2u, 1191182338u, 24, 0u,     0u), "write spoof.png");
+
+    int errHookCalls = 0;
+    int32_t errHookCode = LAZ_OK;
+    laz::Runtime::setErrorHandler([&](int32_t code, const std::string &) {
+        ++errHookCalls;
+        errHookCode = code;
+    });
+
+    auto form = laz::Form::createStandalone();
+    form->name("G3bHardeningForm").bounds(40, 40, 320, 220);
+    ctx.attachForm(form->raw());
+
+    // B-05: error handler fires on missing RTTI property
+    (void)form->getInt("DefinitelyMissingPropXYZ");
+    laz::Runtime::setErrorHandler(nullptr);
+    LAB_CHECK(ctx, errHookCalls >= 1 && errHookCode != LAZ_OK,
+              "B-05 setErrorHandler must fire on missing RTTI property");
+
+    // LAB-24: malformed BMPs rejected with LAZ_ERR_INVALID (magic-byte check prevents spoofed .png bypass)
+    LazHandle img = LAZ_INVOKE(laz_create_control, "TImage", form->raw(), form->raw());
+    LAB_CHECK(ctx, img != nullptr, "create TImage for malformed BMP tests");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(oomPath).c_str())   == LAZ_ERR_INVALID, "oom.bmp must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(minhPath).c_str())  == LAZ_ERR_INVALID, "minh.bmp must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(clrPath).c_str())   == LAZ_ERR_INVALID, "clr.bmp must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(bf24Path).c_str())  == LAZ_ERR_INVALID, "bf24.bmp must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(spoofPath).c_str()) == LAZ_ERR_INVALID, "spoof.png must return LAZ_ERR_INVALID");
+
+    // LAB-25: unpaired EndUpdate on TListView and TTreeView must not SIGFPE (RaiseGDBException)
+    LazHandle lv = LAZ_INVOKE(laz_create_control, "TListView", form->raw(), form->raw());
+    LazHandle tv = LAZ_INVOKE(laz_create_control, "TTreeView", form->raw(), form->raw());
+    LAB_CHECK(ctx, lv != nullptr && tv != nullptr, "create TListView/TTreeView");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, lv, "EndUpdate", nullptr, 0, nullptr) == LAZ_OK,
+              "unpaired TListView.EndUpdate must return LAZ_OK");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, tv, "EndUpdate", nullptr, 0, nullptr) == LAZ_OK,
+              "unpaired TTreeView.EndUpdate must return LAZ_OK");
+
+    ctx.noteMetric("bmpNeg=5/5 endUpdate=2/2 errHook=ok");
+    form->hide();
+    ctx.clearForensics();
+}
+
 // G4: HiDPI scaling & Windows dynamic WM_DPICHANGED (96 -> 144 -> 192 -> 96)
 LAB_TEST("graphics/hidpi_dynamic_dpi_change", ctx) {
     auto form = laz::Form::createStandalone();

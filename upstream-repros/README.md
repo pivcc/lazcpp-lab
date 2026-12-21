@@ -1,0 +1,18 @@
+# Upstream Reproducers
+
+Standalone, pure-Pascal minimal reproducers for verified upstream Lazarus / FPC bugs discovered by `lazcpp-lab`.
+
+## Permanent Historical Branches (frozen, externally linked)
+
+- [`repro/lazarus-42819`](https://github.com/pivcc/lazcpp-lab/tree/repro/lazarus-42819) — BEFORE-fix crash evidence for [lazarus#42819](https://gitlab.com/freepascal.org/lazarus/lazarus/-/work_items/42819) ([Run `50645976141`](https://github.com/pivcc/lazcpp-lab/actions/runs/50645976141))
+- [`verify/lazarus-42819-fix`](https://github.com/pivcc/lazcpp-lab/tree/verify/lazarus-42819-fix) — BEFORE+AFTER verification for [MR `!880`](https://gitlab.com/freepascal.org/lazarus/lazarus/-/merge_requests/880) ([Run `50732300960`](https://github.com/pivcc/lazcpp-lab/actions/runs/50732300960))
+
+## Convention for New Upstream Repros
+
+To avoid branch sprawl, new upstream reproducers live under `upstream-repros/<name>/`:
+
+- Pure Pascal (`repro.lpr`), zero `lazcpp` dependency, reproducible against upstream `main`.
+- Matching workflow lives at `.github/workflows/upstream-<name>.yml`, triggered on `paths: ['upstream-repros/<name>/**']` and `workflow_dispatch`.
+- Each workflow verifies both `BEFORE` (reproduces crash/hang/ASan error) and `AFTER` (passes cleanly with minimal patch, 0 new warnings/hints) in a single CI run.
+- Do **not** commit raw malformed binary image payloads (e.g., 70-byte OOM BMPs); generate them dynamically in code.
+- Main `.github/workflows/ci.yml` sets `paths-ignore: ['upstream-repros/**']` on `push`/`pull_request` so repro-only commits do not re-run the full 32-job `lazcpp` conformance matrix.
