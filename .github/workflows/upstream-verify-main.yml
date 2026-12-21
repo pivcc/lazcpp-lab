@@ -19,16 +19,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y fpc libqt5pas-dev libqt5pas1 xvfb gdb git
 
-      - name: Clone and build Lazarus main (LCL qt5 + nogui)
+      - name: Clone and build Lazarus main (lazbuild + LCL qt5 + nogui)
         run: |
           set -euo pipefail
-          git clone --depth 1 https://gitlab.com/freepascal.org/lazarus/lazarus.git /tmp/lazarus-main
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/lazarus/lazarus.git /tmp/lazarus-main
           echo "LAZ_MAIN_SHA=$(git -C /tmp/lazarus-main rev-parse HEAD)" | tee -a "$GITHUB_ENV"
           echo "FPC_VER=$(fpc -iV)" | tee -a "$GITHUB_ENV"
-          make -C /tmp/lazarus-main/packager/registration -j"$(nproc)"
-          make -C /tmp/lazarus-main/components/lazutils -j"$(nproc)"
-          make -C /tmp/lazarus-main/lcl LCL_PLATFORM=qt5 -j"$(nproc)"
-          make -C /tmp/lazarus-main/lcl LCL_PLATFORM=nogui -j"$(nproc)"
+          make -C /tmp/lazarus-main lazbuild PP="$(command -v fpc)"
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=qt5 /tmp/lazarus-main/lcl/interfaces/lcl.lpk
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=nogui /tmp/lazarus-main/lcl/interfaces/lcl.lpk
 
       - name: Compile standalone pure-Pascal reproducers
         run: |
