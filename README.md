@@ -4,11 +4,11 @@ Cross-platform conformance, fuzzing, sanitizer, and visual regression harness fo
 
 > Not an end-user library; this repository continuously torture-tests `lazcpp` releases across Windows (`x64` / `x86` / MinGW-w64), Linux (`x64` / `arm64`, Qt6 / Qt5 / GTK3 / GTK2, headless Wayland, openEuler 24.03), and macOS (`arm64` / `x64`, Cocoa), including ASan / UBSan / TSan / `libFuzzer`, ABI v1 backward compatibility (4 platforms), static/embedded/import/dynamic link modes, and 140/140 C API runtime coverage.
 
-- Latest verified target: [`lazcpp v1.5.0`](https://github.com/pivcc/lazcpp/releases/tag/v1.5.0) — `deep` Runs [`50761187194`](https://github.com/pivcc/lazcpp-lab/actions/runs/50761187194) (**31/32**), [`50763224882`](https://github.com/pivcc/lazcpp-lab/actions/runs/50763224882) (**29/32**; `Linux TSan` passes without `scripts/tsan.supp`; `lab_extreme_chaos` & `fuzz_image_codecs` surfaced `LAB-27` & `LAB-28`), and [`50765692077`](https://github.com/pivcc/lazcpp-lab/actions/runs/50765692077) (**31/32**; `fuzz_rtti_props` surfaced a 6-byte crash `JVRQCUYw`, pending triage)
+- Latest verified target: [`lazcpp v1.5.0`](https://github.com/pivcc/lazcpp/releases/tag/v1.5.0) — `deep` Runs [`50761187194`](https://github.com/pivcc/lazcpp-lab/actions/runs/50761187194) (**31/32**), [`50763224882`](https://github.com/pivcc/lazcpp-lab/actions/runs/50763224882) (**29/32**; `Linux TSan` passes without `scripts/tsan.supp`; `lab_extreme_chaos` & `fuzz_image_codecs` surfaced `LAB-27` & `LAB-28`), and [`50765692077`](https://github.com/pivcc/lazcpp-lab/actions/runs/50765692077) (**31/32**; `fuzz_rtti_props` surfaced `LAB-29`: `laz_prop_set_int` missing enum bounds check)
 
 ## Defects Found
 
-This harness tracks **28 items** (**24 fixed and closed**, `1` closed false positive `LAB-14`, `3` open: `LAB-22`, `LAB-27`, `LAB-28`), including findings in upstream Lazarus 4.4 / 4.8 / `main` and FPC `3.2.2`. See [FINDINGS.md](FINDINGS.md) for the complete ledger and honest sanitizer/validation boundaries (`TSan` removes `scripts/tsan.supp` in `v1.5.0` while keeping `ignore_noninstrumented_modules=1` for FPC `.so`; ASan runs with `detect_leaks=0`; Linux Qt5 `libFuzzer` and `deep-linux-torture` ASan/UBSan set `new_delete_type_mismatch=0`).
+This harness tracks **29 items** (**24 fixed and closed**, `1` closed false positive `LAB-14`, `4` open: `LAB-22`, `LAB-27`, `LAB-28`, `LAB-29`), including findings in upstream Lazarus 4.4 / 4.8 / `main` and FPC `3.2.2`. See [FINDINGS.md](FINDINGS.md) for the complete ledger and honest sanitizer/validation boundaries (`TSan` removes `scripts/tsan.supp` in `v1.5.0` while keeping `ignore_noninstrumented_modules=1` for FPC `.so`; ASan runs with `detect_leaks=0`; Linux Qt5 `libFuzzer` and `deep-linux-torture` ASan/UBSan set `new_delete_type_mismatch=0`).
 
 ### Upstream Lazarus / FPC Findings (verified on official `main` CI where applicable)
 
@@ -35,4 +35,4 @@ cmake --build build --config Release
 
 ## License
 
-MIT
+MIT *(covers this test harness and scripts only; downloaded `lazcpp`, FPC, LCL, Qt, and GTK binaries remain under their respective upstream licenses).*

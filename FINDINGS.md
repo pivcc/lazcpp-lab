@@ -2,8 +2,8 @@
 
 Verified record of real defects uncovered by `lazcpp-lab` across Windows (`x64`/`x86`/MinGW-w64), Linux (`x64`/`arm64`, Qt6/Qt5/GTK3/GTK2, Wayland, openEuler 24.03), and macOS (`arm64`/`x64`, Cocoa).
 
-- Latest baseline: [`lazcpp v1.5.0`](https://github.com/pivcc/lazcpp/releases/tag/v1.5.0) (Release CI [`50759423244`](https://github.com/pivcc/lazcpp/actions/runs/50759423244), 12/12 green, 22 assets) — `lazcpp-lab` `deep` Runs [`50761187194`](https://github.com/pivcc/lazcpp-lab/actions/runs/50761187194) (**31/32**), [`50763224882`](https://github.com/pivcc/lazcpp-lab/actions/runs/50763224882) (**29/32**, confirming `Linux TSan` passes without `scripts/tsan.supp` while `lab_extreme_chaos` & `fuzz_image_codecs` surfaced `LAB-27` & `LAB-28`), and [`50765692077`](https://github.com/pivcc/lazcpp-lab/actions/runs/50765692077) (**31/32**, `fuzz_rtti_props` surfaced a 6-byte crash `JVRQCUYw`, pending triage)
-- Summary: **28 tracked items** (`24` fixed and closed with regression coverage, `1` closed false positive `LAB-14`, `3` open: `LAB-22`, `LAB-27`, `LAB-28`)
+- Latest baseline: [`lazcpp v1.5.0`](https://github.com/pivcc/lazcpp/releases/tag/v1.5.0) (Release CI [`50759423244`](https://github.com/pivcc/lazcpp/actions/runs/50759423244), 12/12 green, 22 assets) — `lazcpp-lab` `deep` Runs [`50761187194`](https://github.com/pivcc/lazcpp-lab/actions/runs/50761187194) (**31/32**), [`50763224882`](https://github.com/pivcc/lazcpp-lab/actions/runs/50763224882) (**29/32**, confirming `Linux TSan` passes without `scripts/tsan.supp` while `lab_extreme_chaos` & `fuzz_image_codecs` surfaced `LAB-27` & `LAB-28`), and [`50765692077`](https://github.com/pivcc/lazcpp-lab/actions/runs/50765692077) (**31/32**, `fuzz_rtti_props` surfaced `LAB-29`)
+- Summary: **29 tracked items** (`24` fixed and closed with regression coverage, `1` closed false positive `LAB-14`, `4` open: `LAB-22`, `LAB-27`, `LAB-28`, `LAB-29`)
 
 > **Verification scope**: Section 1 records exact standalone pure-Pascal CI results on official Lazarus **`main` `db2e922cf2dfc122eb20e77c06324d0dca64cec0`** / FPC `3.2.2` ([Run `50770030954`](https://github.com/pivcc/lazcpp-lab/actions/runs/50770030954)) alongside `main` source verification. Section 2 lists the full `LAB-*` history.
 
@@ -33,10 +33,11 @@ Verified record of real defects uncovered by `lazcpp-lab` across Windows (`x64`/
 
 ---
 
-## 2. Full `LAB-*` Ledger (28 Items)
+## 2. Full `LAB-*` Ledger (29 Items)
 
 | ID | Category | Platform / Backend | Detection Case | Resolution Summary | Status |
 |---|---|---|---|---|---|
+| `LAB-29` | `lazcpp` RTTI bounds bug (`SIGSEGV`) | All (repro on Linux Qt5 `v1.5.0`) | `fuzz_rtti_props` (`JVRQCUYw`, Run `50765692077`) | `laz_prop_set_int` (`lazcpp/src/laz_rtti.pas:404-425`) calls `SetOrdProp(Target, Info, PtrInt(Value))` without validating `tkEnumeration` / ordinal bounds; `TForm.Align = 2147483647` triggers `SIGSEGV`. Planned fix in `lazcpp v1.5.1`. | **Open** |
 | `LAB-28` | Upstream FPC `3.2.2` stack overflow | Linux Qt5 / All FPC `3.2.2` | `fuzz_image_codecs` (Run `50763224882`) | `TFPReaderPNM.ReadInteger` (`s: String[7]` OOB write) causes pure-FPC `SIGSEGV` (`RC=139`) on malformed PNM headers; already rewritten in FPC `main`. Payload omitted. Planned guard in `lazcpp v1.5.1`. | **Open** |
 | `LAB-27` | Upstream Lazarus UAF (`SIGSEGV`) | Linux Qt5 (Qt6 unfixed on `main`) | `lab_extreme_chaos` `H5` (Run `50763224882`) | Freeing parent panel owning `TEdit` inside `OnChange` hits `QLineEdit::setCursorPosition(int)` `SIGSEGV` (`qtwidgets.pas:10368-10373`). | **Open** |
 | `LAB-26` | `lazcpp` thread-sync hygiene | Linux TSan (Qt5) | `abi/worker_thread_run_on_ui` | Added bidirectional `std::atomic<int>` release/acquire fences & `DoneGuard` in both `void` and non-`void` `runOnUIImpl` (`B-14 ①`); removed `scripts/tsan.supp`. | Closed (`v1.5.0`) |

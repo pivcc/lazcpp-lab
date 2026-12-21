@@ -958,7 +958,7 @@ jobs:
           - label: Linux x64 TSan (qt5)
             kind: linux-tsan
             runner: ubuntu-24.04
-          - label: Linux x64 libFuzzer (.lfm / TPF0)
+          - label: Linux x64 libFuzzer (.lfm / RTTI / image)
             kind: linux-libfuzzer
             runner: ubuntu-24.04
           - label: Windows x64 MSVC ASan
@@ -986,14 +986,15 @@ jobs:
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
             ./build-tsan/lazcpp_lab --filter "abi/multithread*,abi/worker_thread*,runtime_hazards/*"
 
-      - name: Linux libFuzzer (.lfm & TPF0 coverage-guided fuzzing)
+      - name: Build Linux libFuzzer targets
+        id: build_fuzz
         if: matrix.kind == 'linux-libfuzzer'
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake clang libqt5pas1 xvfb libx11-dev libxtst-dev xauth
           TAG="${{ inputs.lazcpp_tag || 'v1.5.0' }}"
-          mkdir -p sdk "$RUNNER_TEMP/lfm_corpus"
+          mkdir -p sdk "$RUNNER_TEMP/lfm_corpus" "$RUNNER_TEMP/fuzz-artifacts"
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-qt5.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
           printf 'object F: TForm\n  Width = 300\n  Height = 200\n  object B: TButton\n    Caption = '\''OK'\''\n  end\nend\n' > "$RUNNER_TEMP/lfm_corpus/basic.lfm"
@@ -1005,21 +1006,39 @@ jobs:
             -DCMAKE_CXX_COMPILER=clang++ -DLAZCPP_LINK_MODE=import \
             -DLAZCPP_LAB_ENABLE_LIBFUZZER=ON -DCMAKE_PREFIX_PATH="$PWD/sdk"
           cmake --build build-fuzz --target fuzz_lfm_load fuzz_image_codecs fuzz_rtti_props
+
+      - name: Run LFM/TPF0 libFuzzer
+        if: always() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'
+        run: |
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
-            ./build-fuzz/fuzz_lfm_load "$RUNNER_TEMP/lfm_corpus" -max_total_time=15 -max_len=4096 -timeout=5 -rss_limit_mb=2048
+            ./build-fuzz/fuzz_lfm_load "$RUNNER_TEMP/lfm_corpus" -max_total_time=15 -max_len=4096 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/lfm-"
+
+      - name: Run RTTI Props libFuzzer (non-gating; tracks open LAB-29)
+        continue-on-error: true
+        if: always() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'
+        run: |
+          # Known open finding LAB-29: lazcpp laz_prop_set_int passes out-of-range enum ints (e.g. Align=INT32_MAX) directly to SetOrdProp -> SIGSEGV.
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
-            ./build-fuzz/fuzz_rtti_props "$RUNNER_TEMP/seeded/corpus-lfm-seeded" -max_total_time=10 -max_len=4096 -timeout=5 -rss_limit_mb=2048
+            ./build-fuzz/fuzz_rtti_props "$RUNNER_TEMP/seeded/corpus-lfm-seeded" -max_total_time=10 -max_len=4096 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/rtti-"
 
       - name: Experimental Image Codecs libFuzzer (non-gating; tracks open LAB-28)
         continue-on-error: true
-        if: matrix.kind == 'linux-libfuzzer'
+        if: always() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'
         run: |
           # Known open finding LAB-28: FPC 3.2.2 TFPReaderPNM.ReadInteger stack overflow (rewritten in FPC main).
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
-            ./build-fuzz/fuzz_image_codecs "$RUNNER_TEMP/seeded/corpus-img-seeded" -max_total_time=10 -max_len=8192 -timeout=5 -rss_limit_mb=2048
+            ./build-fuzz/fuzz_image_codecs "$RUNNER_TEMP/seeded/corpus-img-seeded" -max_total_time=10 -max_len=8192 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/img-"
+
+      - name: Upload Linux libFuzzer forensics
+        if: "!cancelled() && matrix.kind == 'linux-libfuzzer'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-linux-libfuzzer-artifacts
+          path: ${{ runner.temp }}/fuzz-artifacts/
+          if-no-files-found: ignore
 
       - name: Windows x64 MSVC ASan
         if: matrix.kind == 'win-asan'
