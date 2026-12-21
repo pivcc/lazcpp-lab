@@ -7,6 +7,13 @@ Standalone, pure-Pascal minimal reproducers for verified upstream Lazarus / FPC 
 - [`repro/lazarus-42819`](https://github.com/pivcc/lazcpp-lab/tree/repro/lazarus-42819) — BEFORE-fix crash evidence for [lazarus#42819](https://gitlab.com/freepascal.org/lazarus/lazarus/-/work_items/42819) ([Run `50645976141`](https://github.com/pivcc/lazcpp-lab/actions/runs/50645976141))
 - [`verify/lazarus-42819-fix`](https://github.com/pivcc/lazcpp-lab/tree/verify/lazarus-42819-fix) — BEFORE+AFTER verification for [MR `!880`](https://gitlab.com/freepascal.org/lazarus/lazarus/-/merge_requests/880) ([Run `50732300960`](https://github.com/pivcc/lazcpp-lab/actions/runs/50732300960))
 
+## Current Reproducers under `upstream-repros/`
+
+- `lazarus-42820/repro_42820.lpr` — [lazarus#42820](https://gitlab.com/freepascal.org/lazarus/lazarus/-/work_items/42820) (`LRSObjectTextToBinary`, [`upstream-verify-main.yml`](../.github/workflows/upstream-verify-main.yml))
+- `lazarus-bmp-dib/repro_bmp_dib.lpr` — [lazarus#42823](https://gitlab.com/freepascal.org/lazarus/lazarus/-/work_items/42823) (`TLazReaderDIB`, [`upstream-verify-main.yml`](../.github/workflows/upstream-verify-main.yml))
+- `lazarus-qt-checks/repro_qt_checks.lpr` — Qt5 `TListView.ViewStyle` (`LAB-12`) & `TQtLineEdit.setText` UAF (`LAB-27`) ([`upstream-verify-main.yml`](../.github/workflows/upstream-verify-main.yml))
+- `fpc-gif-lzw/repro_gif_lzw.lpr` — pure-FPC `TFPReaderGif` 57B LZW uninitialized/OOB bug & 24B/34B `SkipBlock` hangs ([`upstream-verify-fpc.yml`](../.github/workflows/upstream-verify-fpc.yml))
+
 ## Convention for New Upstream Repros
 
 To avoid branch sprawl, new upstream reproducers live under `upstream-repros/<name>/`:

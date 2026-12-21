@@ -1,0 +1,97 @@
+name: Verify FPC GIF Repros (3.2.2 + main LZW)
+
+on:
+  workflow_dispatch:
+    inputs:
+      fpc_main_sha:
+        description: "Pinned FPC main commit SHA for LZW identity check"
+        required: false
+        default: "534b9904bcfe629bd4218e21117e42687a5c58e6"
+      fpc_compat_sha:
+        description: "Pinned pre-TFPFramesInfo FPC commit SHA that compiles against 3.2.2 fpimage"
+        required: false
+        default: "2f94bf26d61579f00de17a777b97adf333de4249"
+  push:
+    branches: [main]
+    paths:
+      - 'upstream-repros/fpc-gif-lzw/**'
+
+jobs:
+  verify-fpc-gif:
+    name: Pure-FPC TFPReaderGif Repros (3.2.2 + pinned upstream)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FPC 3.2.2
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y fp-compiler fp-units-rtl fp-units-fcl python3
+          fpc -iV
+
+      - name: Verify against stock FPC 3.2.2
+        run: |
+          set -euo pipefail
+          FPC_VER="$(fpc -iV)"
+          echo "=== [A] Stock FPC ${FPC_VER} (units/fcl-image) ==="
+          mkdir -p /tmp/fpc322_out
+          fpc -g -gl -gh -Criot -O- -FU/tmp/fpc322_out -o/tmp/repro_322_ht \
+            upstream-repros/fpc-gif-lzw/repro_gif_lzw.lpr
+          fpc -g -gl -O2 -FU/tmp/fpc322_out -o/tmp/repro_322_o2 \
+            upstream-repros/fpc-gif-lzw/repro_gif_lzw.lpr
+
+          echo "--- [A1] lzw (-gh -Criot -O-) ---"
+          timeout 5 /tmp/repro_322_ht lzw 2>&1 || echo "EXIT=$? (124=HANG)"
+          echo "--- [A2] lzw (-O2) ---"
+          timeout 5 /tmp/repro_322_o2 lzw 2>&1 || echo "EXIT=$? (124=HANG)"
+          echo "--- [A3] skip_plain (24B \$21 \$01) ---"
+          timeout 3 /tmp/repro_322_o2 skip_plain 2>&1 || echo "EXIT=$? (124=HANG)"
+          echo "--- [A4] skip_app (34B \$21 \$FF) ---"
+          timeout 3 /tmp/repro_322_o2 skip_app 2>&1 || echo "EXIT=$? (124=HANG)"
+
+      - name: Verify against pinned upstream fpreadgif.pas and confirm LZW matches FPC main
+        env:
+          FPC_MAIN_SHA: ${{ github.event.inputs.fpc_main_sha || '534b9904bcfe629bd4218e21117e42687a5c58e6' }}
+          FPC_COMPAT_SHA: ${{ github.event.inputs.fpc_compat_sha || '2f94bf26d61579f00de17a777b97adf333de4249' }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/fpc_compat_gif /tmp/fpc_compat_out
+          python3 - << 'PY'
+          import hashlib, os, urllib.request
+          def fetch(sha, out_path):
+              url = f"https://gitlab.com/freepascal.org/fpc/source/-/raw/{sha}/packages/fcl-image/src/fpreadgif.pas"
+              req = urllib.request.Request(url, headers={"User-Agent": "lazcpp-lab-ci/1.0"})
+              data = urllib.request.urlopen(req, timeout=20).read()
+              open(out_path, "wb").write(data)
+              return data.decode("utf-8", "replace")
+          def lzw_block(src):
+              i = src.index("    // LZW decompression gif")
+              j = src.index("    Progress(psRunning", i)
+              return src[i:j]
+          compat_sha = os.environ["FPC_COMPAT_SHA"]
+          main_sha = os.environ["FPC_MAIN_SHA"]
+          s_compat = fetch(compat_sha, "/tmp/fpc_compat_gif/fpreadgif.pas")
+          s_main = fetch(main_sha, "/tmp/fpc_main_fpreadgif.pas")
+          h_compat = hashlib.sha256(lzw_block(s_compat).encode()).hexdigest()
+          h_main = hashlib.sha256(lzw_block(s_main).encode()).hexdigest()
+          print(f"FPC_COMPAT_SHA={compat_sha} LZW_SHA256={h_compat}")
+          print(f"FPC_MAIN_SHA={main_sha} LZW_SHA256={h_main}")
+          print(f"LZW_BLOCK_IDENTICAL={h_compat == h_main}")
+          assert h_compat == h_main, "LZW block diverged between compat and main!"
+          PY
+
+          echo "=== [B] Compile & run against ${FPC_COMPAT_SHA} (pre-TFPFramesInfo; identical LZW block to main ${FPC_MAIN_SHA}) ==="
+          fpc -g -gl -gh -Criot -O- -Fu/tmp/fpc_compat_gif -FU/tmp/fpc_compat_out -o/tmp/repro_compat_ht \
+            upstream-repros/fpc-gif-lzw/repro_gif_lzw.lpr
+          fpc -g -gl -O2 -Fu/tmp/fpc_compat_gif -FU/tmp/fpc_compat_out -o/tmp/repro_compat_o2 \
+            upstream-repros/fpc-gif-lzw/repro_gif_lzw.lpr
+
+          echo "--- [B1] lzw (-gh -Criot -O-) ---"
+          timeout 5 /tmp/repro_compat_ht lzw 2>&1 || echo "EXIT=$? (124=HANG)"
+          echo "--- [B2] lzw (-O2) ---"
+          timeout 5 /tmp/repro_compat_o2 lzw 2>&1 || echo "EXIT=$? (124=HANG)"
+          echo "--- [B3] skip_plain (24B \$21 \$01) ---"
+          timeout 3 /tmp/repro_compat_o2 skip_plain 2>&1 || echo "EXIT=$? (124=HANG)"
+          echo "--- [B4] skip_app (34B \$21 \$FF) ---"
+          timeout 3 /tmp/repro_compat_o2 skip_app 2>&1 || echo "EXIT=$? (124=HANG)"
