@@ -8,6 +8,7 @@ var
   L: TLabel;
 begin
   Application.Initialize;
+  Application.CaptureExceptions := False;
   F := TForm.CreateNew(nil);
   try
     F.SetBounds(20, 20, 480, 320);
@@ -18,6 +19,7 @@ begin
     F.Show;
     Application.ProcessMessages;
     Writeln('LABEL_AUTOSIZE_SURVIVED W=', L.Width, ' H=', L.Height);
+    Flush(Output);
   finally
     F.Free;
   end;
