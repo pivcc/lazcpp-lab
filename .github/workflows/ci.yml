@@ -1042,6 +1042,42 @@ jobs:
           asset: linux-x64-qt5.tar.gz
           dest: sdk
 
+      - name: Restore persistent libFuzzer corpora
+        if: matrix.kind == 'linux-libfuzzer'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        id: cache_lfm_restore
+        with:
+          path: ${{ runner.temp }}/persistent/lfm
+          key: fuzz-lfm-${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fuzz-lfm-${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}-
+            fuzz-lfm-
+
+      - name: Restore persistent RTTI libFuzzer corpus
+        if: matrix.kind == 'linux-libfuzzer'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        id: cache_rtti_restore
+        with:
+          path: ${{ runner.temp }}/persistent/rtti
+          key: fuzz-rtti-${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fuzz-rtti-${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}-
+            fuzz-rtti-
+
+      - name: Restore persistent image libFuzzer corpus
+        if: matrix.kind == 'linux-libfuzzer'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        id: cache_img_restore
+        with:
+          path: ${{ runner.temp }}/persistent/img
+          key: fuzz-img-${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fuzz-img-${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}-
+            fuzz-img-
+
       - name: Build Linux libFuzzer targets
         id: build_fuzz
         if: matrix.kind == 'linux-libfuzzer'
@@ -1049,11 +1085,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake clang libqt5pas1 xvfb libx11-dev libxtst-dev xauth
-          mkdir -p "$RUNNER_TEMP/lfm_corpus" "$RUNNER_TEMP/fuzz-artifacts"
-          printf 'object F: TForm\n  Width = 300\n  Height = 200\n  object B: TButton\n    Caption = '\''OK'\''\n  end\nend\n' > "$RUNNER_TEMP/lfm_corpus/basic.lfm"
-          printf 'object SeedF: TForm\n  Width = #00\n  Height = 200\n  object B1: TButton\n    Caption = ('\''hi'\''\n (end\nend\n' > "$RUNNER_TEMP/lfm_corpus/lab18.lfm"
-          printf 'object end: TButton\n  Caption = '\''ok'\''\nend\n' > "$RUNNER_TEMP/lfm_corpus/named_end.lfm"
-          python3 -c "import pathlib,sys; p=pathlib.Path(sys.argv[1]); s=lambda t: bytes([len(t)])+t.encode(); p.write_bytes(b'TPF0'+s('TForm')+s('F')+s('Caption')+b'\x06'+s('Hi')+b'\x00\x00')" "$RUNNER_TEMP/lfm_corpus/seed.tpf0"
+          mkdir -p "$RUNNER_TEMP/fuzz-artifacts" "$RUNNER_TEMP/persistent/lfm" "$RUNNER_TEMP/persistent/rtti" "$RUNNER_TEMP/persistent/img"
           python3 scripts/seed_fuzz_corpora.py "$RUNNER_TEMP/seeded"
           cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_CXX_COMPILER=clang++ -DLAZCPP_LINK_MODE=import \
@@ -1063,19 +1095,23 @@ jobs:
       - name: Run LFM/TPF0 libFuzzer
         if: "!cancelled() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'"
         run: |
+          FUZZ_SEC="${{ github.event_name == 'schedule' && '180' || '30' }}"
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
-            ./build-fuzz/fuzz_lfm_load "$RUNNER_TEMP/lfm_corpus" -max_total_time=15 -max_len=4096 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/lfm-"
+            ./build-fuzz/fuzz_lfm_load "$RUNNER_TEMP/persistent/lfm" "$RUNNER_TEMP/seeded/corpus-lfm-seeded" \
+            -max_total_time="$FUZZ_SEC" -max_len=4096 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/lfm-"
 
       - name: Run RTTI Props libFuzzer (non-gating; discovery)
         id: fuzz_rtti
         continue-on-error: true
         if: "!cancelled() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'"
         run: |
-          # LAB-29 (Align=INT32_MAX, v1.5.1) & LAB-31 (ClientHeight/Width >100000, v1.5.2) fixed; kept non-gating to track a separate LCL RaiseGDBException (TLabel Invalid bounds) discovery lead (~96k iters).
+          # LAB-29 (Align=INT32_MAX, v1.5.1) & LAB-31 (ClientHeight/Width >100000, v1.5.2) fixed; kept non-gating to track separate LCL RaiseGDBException (TLabel Invalid bounds) & 22B timeout discovery leads.
+          FUZZ_SEC="${{ github.event_name == 'schedule' && '180' || '30' }}"
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
-            ./build-fuzz/fuzz_rtti_props "$RUNNER_TEMP/seeded/corpus-lfm-seeded" -max_total_time=10 -max_len=4096 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/rtti-"
+            ./build-fuzz/fuzz_rtti_props "$RUNNER_TEMP/persistent/rtti" "$RUNNER_TEMP/seeded/corpus-rtti-seeded" \
+            -max_total_time="$FUZZ_SEC" -max_len=4096 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/rtti-"
 
       - name: Experimental Image Codecs libFuzzer (non-gating; discovery)
         id: fuzz_img
@@ -1083,9 +1119,64 @@ jobs:
         if: "!cancelled() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'"
         run: |
           # LAB-28 (PNM, v1.5.1) & LAB-30 (FPC #42244 GIF LZW + SkipBlock hangs, v1.5.2) are guarded; kept non-gating for ongoing decoder discovery.
+          FUZZ_SEC="${{ github.event_name == 'schedule' && '120' || '30' }}"
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
-            ./build-fuzz/fuzz_image_codecs "$RUNNER_TEMP/seeded/corpus-img-seeded" -max_total_time=10 -max_len=8192 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/img-"
+            ./build-fuzz/fuzz_image_codecs "$RUNNER_TEMP/persistent/img" "$RUNNER_TEMP/seeded/corpus-img-seeded" \
+            -max_total_time="$FUZZ_SEC" -max_len=8192 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/img-"
+
+      - name: Merge persistent libFuzzer corpora
+        id: merge_fuzz
+        if: "!cancelled() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'"
+        run: |
+          set -euo pipefail
+          merge_one() {
+            local key="$1" bin="$2" seed="$3"
+            local dst="$RUNNER_TEMP/merged/$key"
+            local pers="$RUNNER_TEMP/persistent/$key"
+            mkdir -p "$dst" "$pers"
+            if timeout -k 5 60 env -u WAYLAND_DISPLAY \
+              ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
+              GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
+              "./build-fuzz/$bin" -merge=1 -timeout=5 -rss_limit_mb=2048 \
+              "$dst" "$pers" "$RUNNER_TEMP/seeded/$seed"; then
+              if [[ -n "$(ls -A "$dst" 2>/dev/null)" ]]; then
+                rm -rf "$pers"
+                mv "$dst" "$pers"
+                echo "has_${key}=true" >> "$GITHUB_OUTPUT"
+                echo "Merged $key corpus count: $(find "$pers" -type f | wc -l)"
+              else
+                echo "has_${key}=false" >> "$GITHUB_OUTPUT"
+              fi
+            else
+              echo "Merge skipped for $key (non-zero exit)"
+              echo "has_${key}=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          merge_one lfm fuzz_lfm_load corpus-lfm-seeded
+          merge_one rtti fuzz_rtti_props corpus-rtti-seeded
+          merge_one img fuzz_image_codecs corpus-img-seeded
+
+      - name: Save persistent LFM libFuzzer corpus
+        if: "!cancelled() && steps.build_fuzz.outcome == 'success' && steps.merge_fuzz.outputs.has_lfm == 'true' && matrix.kind == 'linux-libfuzzer'"
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/persistent/lfm
+          key: fuzz-lfm-${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save persistent RTTI libFuzzer corpus
+        if: "!cancelled() && steps.build_fuzz.outcome == 'success' && steps.merge_fuzz.outputs.has_rtti == 'true' && matrix.kind == 'linux-libfuzzer'"
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/persistent/rtti
+          key: fuzz-rtti-${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save persistent image libFuzzer corpus
+        if: "!cancelled() && steps.build_fuzz.outcome == 'success' && steps.merge_fuzz.outputs.has_img == 'true' && matrix.kind == 'linux-libfuzzer'"
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/persistent/img
+          key: fuzz-img-${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Summarize non-gating libFuzzer outcomes
         if: always() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'

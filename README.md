@@ -1,10 +1,25 @@
 # lazcpp-lab
 
+[![Conformance CI](https://github.com/pivcc/lazcpp-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/pivcc/lazcpp-lab/actions/workflows/ci.yml)
+[![Upstream Lazarus main](https://github.com/pivcc/lazcpp-lab/actions/workflows/upstream-verify-main.yml/badge.svg)](https://github.com/pivcc/lazcpp-lab/actions/workflows/upstream-verify-main.yml)
+[![Upstream FPC GIF](https://github.com/pivcc/lazcpp-lab/actions/workflows/upstream-verify-fpc.yml/badge.svg)](https://github.com/pivcc/lazcpp-lab/actions/workflows/upstream-verify-fpc.yml)
+
 Cross-platform conformance, fuzzing, sanitizer, and visual regression harness for [`lazcpp`](https://github.com/pivcc/lazcpp).
 
 > Not an end-user library; this repository continuously torture-tests `lazcpp` releases across Windows (`x64` / `x86` / MinGW-w64), Linux (`x64` / `arm64`, Qt6 / Qt5 / GTK3 / GTK2, headless Wayland, openEuler 24.03), and macOS (`arm64` / `x64`, Cocoa), including ASan / UBSan / TSan / `libFuzzer`, ABI v1 backward compatibility (4 platforms), static/embedded/import/dynamic link modes, and 140/140 C API runtime coverage.
 
-- Latest verified target: [`lazcpp v1.5.2`](https://github.com/pivcc/lazcpp/releases/tag/v1.5.2) (Release CI [`50804951203`](https://github.com/pivcc/lazcpp/actions/runs/50804951203), 12/12 green, 22 assets) — fixes `LAB-30` & `LAB-31` on top of `v1.5.1` (`deep` Run [`50778651646`](https://github.com/pivcc/lazcpp-lab/actions/runs/50778651646), 32/32 green)
+- Latest verified target: [`lazcpp v1.5.2`](https://github.com/pivcc/lazcpp/releases/tag/v1.5.2) (Release CI [`50804951203`](https://github.com/pivcc/lazcpp/actions/runs/50804951203), 12/12 green, 22 assets) — `lazcpp-lab` `deep` Run [`50806876940`](https://github.com/pivcc/lazcpp-lab/actions/runs/50806876940) **32/32 green** (`fuzz_lfm_load` `1,617,447` runs clean, `fuzz_image_codecs` `626,347` runs clean, `fuzz_rtti_props` 0 crashes + 1 non-gating 22B timeout lead; fixes `LAB-30` & `LAB-31` on top of `v1.5.1` `deep` Run [`50778651646`](https://github.com/pivcc/lazcpp-lab/actions/runs/50778651646))
+
+## CI Matrix (12 Jobs · 16 Standard / 32 Deep Legs)
+
+| Tier | Job Group | Legs | Coverage |
+|---|---|---:|---|
+| Standard | Windows MSVC (`x64` import/embedded/dynamic, `x86` import) & MinGW-w64 | 5 | Bundles, probes, 140/140 ABI coverage |
+| Standard | Linux (`x64` Qt6/Qt5/GTK3/GTK2, `arm64` Qt5) & openEuler 24.03 | 6 | Xvfb, probes, 140/140 ABI coverage |
+| Standard | macOS 15 (`arm64` Cocoa `.app` bundle) & ABI v1 Backward Compat (4 OS) | 5 | Codesign, `v1.1.0` bin → target runtime |
+| Deep / Nightly | Torture (`deep-linux-torture` Qt5/GTK3, `deep-windows-torture`) | 3 | EX1–EX3, chaos/WAL, 500-round soak, HiDPI, Weston Wayland, ASan+UBSan |
+| Deep / Nightly | Static Link (`static-windows`, `static-linux`, `static-macos`) | 9 | Single-binary static builds across all backends |
+| Deep / Nightly | Sanitizers & Fuzzing (`deep-sanitizers`: TSan, `libFuzzer`, Win/macOS ASan) | 4 | Persistent `libFuzzer` corpora (30s deep / 180s–120s nightly), TSan, ASan+UBSan |
 
 ## Defects Found
 
@@ -29,10 +44,20 @@ All pure-Pascal Lazarus `main` checks below were executed on **`db2e922cf2dfc122
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH=/path/to/lazcpp-sdk
 cmake --build build --config Release
+
+# Full suite
 ./build/lazcpp_lab --cycles 20 --artifacts build/out
+
+# Single suite / comma-separated filter list
+./build/lazcpp_lab --list
+./build/lazcpp_lab --filter "graphics/*,lfm/*" --cycles 5 --artifacts build/out
+
+# Cross-platform orchestrator (probes P1-P4 + compat BC1-BC4 + optional main/ctypes/embedded)
+python3 scripts/run-lab.py --bin-dir build --link-mode import --skip-main \
+  --report-json build/out/probes_report.json --junit build/out/probes_junit.xml
 ```
 
-`lab_extreme_chaos` builds by default alongside the main suites; `libFuzzer` targets (`fuzz_lfm_load`, `fuzz_image_codecs`, `fuzz_rtti_props`) require Clang with `-DLAZCPP_LAB_ENABLE_LIBFUZZER=ON` and are seeded via `scripts/seed_fuzz_corpora.py`.
+`lab_extreme_chaos` builds by default alongside the main suites; `libFuzzer` targets (`fuzz_lfm_load`, `fuzz_image_codecs`, `fuzz_rtti_props`) require Clang with `-DLAZCPP_LAB_ENABLE_LIBFUZZER=ON` and are seeded via `scripts/seed_fuzz_corpora.py`. See [CONTRIBUTING.md](CONTRIBUTING.md) for test registration and upstream-repro guidelines.
 
 ## License
 

@@ -2,9 +2,9 @@
 
 Verified record of real defects uncovered by `lazcpp-lab` across Windows (`x64`/`x86`/MinGW-w64), Linux (`x64`/`arm64`, Qt6/Qt5/GTK3/GTK2, Wayland, openEuler 24.03), and macOS (`arm64`/`x64`, Cocoa).
 
-- Latest baseline: [`lazcpp v1.5.2`](https://github.com/pivcc/lazcpp/releases/tag/v1.5.2) (Release CI [`50804951203`](https://github.com/pivcc/lazcpp/actions/runs/50804951203), 12/12 green, 22 assets) — fixes `LAB-30` & `LAB-31` on top of `v1.5.1` (`deep` Run [`50778651646`](https://github.com/pivcc/lazcpp-lab/actions/runs/50778651646), 32/32 green)
+- Latest baseline: [`lazcpp v1.5.2`](https://github.com/pivcc/lazcpp/releases/tag/v1.5.2) (Release CI [`50804951203`](https://github.com/pivcc/lazcpp/actions/runs/50804951203), 12/12 green, 22 assets) — `lazcpp-lab` `deep` Run [`50806876940`](https://github.com/pivcc/lazcpp-lab/actions/runs/50806876940) **32/32 green** (fixes `LAB-30` & `LAB-31` on top of `v1.5.1` `deep` Run [`50778651646`](https://github.com/pivcc/lazcpp-lab/actions/runs/50778651646))
 - Summary: **31 tracked items** (`28` fixed and closed with regression coverage, `1` closed false positive `LAB-14`, `2` open: `LAB-22`, `LAB-27`)
-- Discovery lead (non-gating fuzzer, pending triage): a `TLabel Invalid bounds` `RaiseGDBException` `SIGFPE` (~96k iterations) in `fuzz_rtti_props` observed locally after fixing `LAB-31`.
+- Discovery leads (non-gating `fuzz_rtti_props`, pending triage): (1) a 22B timeout artifact (`rtti-timeout-42de623d7c6780c5d7142ded7016294038630993`) captured in Run [`50806876940`](https://github.com/pivcc/lazcpp-lab/actions/runs/50806876940) (0 crashes), and (2) a `TLabel Invalid bounds` `RaiseGDBException` `SIGFPE` (~96k iterations) observed locally after fixing `LAB-31`.
 
 > **Verification scope**: Section 1 records exact standalone pure-Pascal CI results on official Lazarus **`main` `db2e922cf2dfc122eb20e77c06324d0dca64cec0`** / FPC `3.2.2` ([Run `50770030954`](https://github.com/pivcc/lazcpp-lab/actions/runs/50770030954)) alongside `main` source verification. Section 2 lists the full `LAB-*` history.
 

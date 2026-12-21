@@ -3,8 +3,10 @@ import pathlib, struct, zlib, sys
 work = pathlib.Path(sys.argv[1])
 img_dir = work / "corpus-img-seeded"
 lfm_dir = work / "corpus-lfm-seeded"
+rtti_dir = work / "corpus-rtti-seeded"
 img_dir.mkdir(parents=True, exist_ok=True)
 lfm_dir.mkdir(parents=True, exist_ok=True)
+rtti_dir.mkdir(parents=True, exist_ok=True)
 
 def w_img(name, sel, payload):
     (img_dir / name).write_bytes(bytes([sel]) + payload)
@@ -71,4 +73,62 @@ def ps(s):
 
 tpf = b"TPF0" + ps("TForm") + ps("SF") + ps("Caption") + b"\x06" + ps("Hi") + b"\x00" + ps("TButton") + ps("B") + b"\x00\x00\x00"
 (lfm_dir / "seed.tpf0").write_bytes(tpf)
-print("Seeded images:", len(list(img_dir.iterdir())), "LFM:", len(list(lfm_dir.iterdir())))
+(lfm_dir / "basic.lfm").write_text(
+    "object F: TForm\n  Width = 300\n  Height = 200\n  object B: TButton\n    Caption = 'OK'\n  end\nend\n",
+    encoding="utf-8",
+)
+(lfm_dir / "lab18.lfm").write_text(
+    "object SeedF: TForm\n  Width = #00\n  Height = 200\n  object B1: TButton\n    Caption = ('hi'\n (end\nend\n",
+    encoding="utf-8",
+)
+(lfm_dir / "named_end.lfm").write_text(
+    "object end: TButton\n  Caption = 'ok'\nend\n",
+    encoding="utf-8",
+)
+
+def w_rtti(name, data):
+    (rtti_dir / name).write_bytes(data)
+
+def rtti_op(w_idx, p_idx, op, arg, extra=b""):
+    return bytes([w_idx, p_idx, op, arg]) + extra
+
+# Cover op=0..12 across key widget indices (TForm=0, TLabel=4, TComboBox=7,
+# TStringGrid=13, TTreeView=14, TListView=15, TPageControl=18, TSynEdit=22,
+# TChart=23, TLazLedGauge=24) with benign length-matched payloads.
+w_rtti("seed_int_float", (
+    rtti_op(0, 4, 0, 1) +    # TForm Width set_int(1)
+    rtti_op(0, 4, 1, 0) +    # TForm Width get_int
+    rtti_op(4, 24, 2, 2) +   # TLabel Font.Size set_float(1.5)
+    rtti_op(4, 24, 3, 0) +   # TLabel Font.Size get_float
+    rtti_op(24, 41, 0, 5)    # TLazLedGauge Value set_int(kExtInts[5] == 32767)
+))
+w_rtti("seed_str_obj", (
+    rtti_op(0, 0, 4, 8, b"HelloLab") +    # TForm Caption set_str (mode=0, len=8)
+    rtti_op(0, 0, 5, 0) +                 # TForm Caption get_str
+    rtti_op(7, 65, 6, 0) +                # TComboBox Font.NonExistent get_obj
+    rtti_op(22, 0, 7, 0) +                # TSynEdit Caption prop_exists
+    rtti_op(23, 62, 4, 0)                 # TChart Title set_str (mode=0, len=0)
+))
+w_rtti("seed_raw_prop", (
+    rtti_op(1, 0, 0x80 | 7, 7, b"Caption") +            # raw prop_exists("Caption")
+    rtti_op(2, 0, 0x80 | 5, 4, b"Text") +               # raw prop_get_str("Text")
+    rtti_op(4, 0, 0x80 | 4, 4, b"Hint" + b"abcd")       # raw prop_set_str("Hint", mode=4 bidi Arabic; consumes 4B payload)
+))
+w_rtti("seed_bounds_methods", (
+    rtti_op(1, 4, 8, 0) +    # TButton set_bounds (non-TForm)
+    rtti_op(1, 0, 9, 5) +    # TButton call_method("Invalidate")
+    rtti_op(2, 0, 9, 7)      # TEdit call_method("BeginUpdate"+"EndUpdate")
+))
+w_rtti("seed_containers", (
+    rtti_op(13, 2, 10, 1) +  # TStringGrid set/get cell
+    rtti_op(14, 0, 10, 0) +  # TTreeView add root
+    rtti_op(15, 0, 10, 0) +  # TListView add item + sub
+    rtti_op(7, 0, 11, 0) +   # TComboBox Items add
+    rtti_op(18, 0, 12, 0)    # TPageControl add tab + set active
+))
+
+print(
+    "Seeded images:", len(list(img_dir.iterdir())),
+    "LFM:", len(list(lfm_dir.iterdir())),
+    "RTTI:", len(list(rtti_dir.iterdir())),
+)
