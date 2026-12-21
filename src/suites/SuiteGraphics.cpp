@@ -504,7 +504,76 @@ LAB_TEST("graphics/v150_hardening_regression", ctx) {
     LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pPam).c_str())    == LAZ_ERR_INVALID, "pam.pnm must return LAZ_ERR_INVALID");
     LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pOkP3).c_str())   == LAZ_OK,          "ok_p3.pnm must return LAZ_OK");
 
-    ctx.noteMetric("bmpNeg=5/5 pnmNeg=4/4 pnmOk=1/1 endUpdate=2/2 ordBounds=ok errHook=ok");
+    // LAB-30 (v1.5.2): FPC #42244 (57B GIF89a LZW heap corruption), EOICode bypass, & FPC 3.2.2 SkipBlock hangs
+    const uint8_t gifLzw[] = {
+        0x47,0x49,0x46,0x38,0x39,0x61,0x01,0x00,0x01,0x00,0x88,0x00,0x00,0x00,0x00,0xFF,
+        0xFF,0xFF,0x7F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
+        0xFF,0xFF,0xFF,0xFF,0xFF,0x00,0x00,0x00,0x00,0x2C,0x00,0x00,0x00,0x00,0x01,0x00,
+        0x01,0x00,0x00,0x02,0x02,0xB7,0x01,0x00,0x3B
+    };
+    const uint8_t gifPlain[] = {
+        0x47,0x49,0x46,0x38,0x39,0x61,0x01,0x00,0x01,0x00,0x80,0x00,0x00,0x00,0x00,0x00,
+        0x02,0x02,0x44,0xBE,0x21,0x01,0x00,0x3B
+    };
+    const uint8_t gifApp[] = {
+        0x47,0x49,0x46,0x38,0x39,0x61,0x01,0x00,0x03,0x00,0x00,0x00,0x00,0x00,0x00,0x02,
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x21,0xFF,0xFF,0x00,0x00,0x01,0x02,0x44,0x01,
+        0x00,0x3B
+    };
+    const uint8_t gifEoiBypass[] = {
+        0x47,0x49,0x46,0x38,0x39,0x61,0x01,0x00,0x01,0x00,0x80,0x00,0x00,
+        0xFF,0x00,0x00,0x00,0x00,0x00,
+        0x2C,0x00,0x00,0x00,0x00,0x01,0x00,0x01,0x00,0x00,
+        0x02,0x02,0xB5,0x01,0x00
+    };
+    const uint8_t gifSkipEof[] = {
+        0x47,0x49,0x46,0x38,0x39,0x61,0x01,0x00,0x01,0x00,0x80,0x00,0x00,
+        0x00,0x00,0x00,0x00,0x00,0x00,
+        0x21,0x01,0x0C,0,0,0,0,0,0,0,0,0,0,0,0
+    };
+    const uint8_t okGif[] = {
+        0x47,0x49,0x46,0x38,0x39,0x61,0x01,0x00,0x01,0x00,0x80,0x00,0x00,
+        0xFF,0x00,0x00,0x00,0x00,0x00,
+        0x21,0xF9,0x04,0x00,0x00,0x00,0x00,0x00,
+        0x2C,0x00,0x00,0x00,0x00,0x01,0x00,0x01,0x00,0x00,
+        0x02,0x02,0x44,0x01,0x00,0x3B
+    };
+    auto pGifLzw    = tmpDir.child("lzw.gif");
+    auto pGifPlain  = tmpDir.child("skip_plain.gif");
+    auto pGifApp    = tmpDir.child("skip_app.gif");
+    auto pGifEoi    = tmpDir.child("eoi_bypass.gif");
+    auto pGifSkip   = tmpDir.child("skip_eof.gif");
+    auto pOkGif     = tmpDir.child("ok.gif");
+    LAB_CHECK(ctx, writeRaw(pGifLzw,   gifLzw,       sizeof(gifLzw)),       "write lzw.gif");
+    LAB_CHECK(ctx, writeRaw(pGifPlain, gifPlain,     sizeof(gifPlain)),     "write skip_plain.gif");
+    LAB_CHECK(ctx, writeRaw(pGifApp,   gifApp,       sizeof(gifApp)),       "write skip_app.gif");
+    LAB_CHECK(ctx, writeRaw(pGifEoi,   gifEoiBypass, sizeof(gifEoiBypass)), "write eoi_bypass.gif");
+    LAB_CHECK(ctx, writeRaw(pGifSkip,  gifSkipEof,   sizeof(gifSkipEof)),   "write skip_eof.gif");
+    LAB_CHECK(ctx, writeRaw(pOkGif,    okGif,        sizeof(okGif)),        "write ok.gif");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pGifLzw).c_str())   == LAZ_ERR_INVALID, "LAB-30 lzw.gif must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pGifPlain).c_str()) == LAZ_ERR_INVALID, "LAB-30 skip_plain.gif must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pGifApp).c_str())   == LAZ_ERR_INVALID, "LAB-30 skip_app.gif must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pGifEoi).c_str())   == LAZ_ERR_INVALID, "LAB-30 eoi_bypass.gif must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pGifSkip).c_str())  == LAZ_ERR_INVALID, "LAB-30 skip_eof.gif must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pOkGif).c_str())    == LAZ_OK,          "LAB-30 ok.gif must return LAZ_OK");
+
+    // LAB-31 (v1.5.2): >100000 control/constraint dimensions return LAZ_ERR_INVALID (no RaiseGDBException SIGFPE)
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "ClientHeight", 2147483647) == LAZ_ERR_INVALID,
+              "LAB-31 ClientHeight=INT32_MAX must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "Width", 100001) == LAZ_ERR_INVALID,
+              "LAB-31 Width=100001 must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "Constraints.MinWidth", 200000) == LAZ_ERR_INVALID,
+              "LAB-31 Constraints.MinWidth=200000 must return LAZ_ERR_INVALID");
+    LAZ_INVOKE0(laz_clear_error);
+    LAZ_INVOKE(laz_set_bounds, form->raw(), 10, 10, 200000, 100);
+    LAB_CHECK(ctx, LAZ_INVOKE0(laz_last_error_code) == LAZ_ERR_INVALID,
+              "LAB-31 laz_set_bounds >100000 must set LAZ_ERR_INVALID");
+    LAZ_INVOKE0(laz_clear_error);
+    LAZ_INVOKE(laz_set_client_size, form->raw(), 200000, 100);
+    LAB_CHECK(ctx, LAZ_INVOKE0(laz_last_error_code) == LAZ_ERR_INVALID,
+              "LAB-31 laz_set_client_size >100000 must set LAZ_ERR_INVALID");
+
+    ctx.noteMetric("bmpNeg=5/5 pnmNeg=4/4 pnmOk=1/1 gifNeg=5/5 gifOk=1/1 endUpdate=2/2 ordBounds=ok dimGuard=ok errHook=ok");
     form->hide();
     ctx.clearForensics();
 }
