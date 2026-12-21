@@ -16,7 +16,7 @@ on:
     inputs:
       lazcpp_tag:
         description: "lazcpp GitHub Release tag to test against"
-        default: "v1.5.0"
+        default: "v1.5.1"
         required: false
       cycles:
         description: "Soak / theme toggle cycle count"
@@ -63,7 +63,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = "${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          $tag = "${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           $url = "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip"
           Invoke-WebRequest -Uri $url -OutFile sdk.zip
           Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
@@ -133,7 +133,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = "${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          $tag = "${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
           Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
 
@@ -248,7 +248,7 @@ jobs:
 
       - name: Download lazcpp SDK
         run: |
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           mkdir -p sdk
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-${{ matrix.arch }}-${{ matrix.ws }}.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -321,7 +321,7 @@ jobs:
       - name: Download lazcpp GTK3 SDK, Build & Smoke/Core Verification
         run: |
           set -euo pipefail
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           mkdir -p sdk out
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-gtk3.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -366,7 +366,7 @@ jobs:
 
       - name: Download lazcpp SDK
         run: |
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           mkdir -p sdk
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-macos-arm64-cocoa.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -416,7 +416,7 @@ jobs:
   # ABI v1 Binary Backward Compatibility (v1.1.0 bin -> target lib)
   # ==========================================================================
   abi-backward-compat:
-    name: ABI v1 Backward Compat (v1.1.0 bin -> ${{ inputs.lazcpp_tag || 'v1.5.0' }} lib, ${{ matrix.os_label }})
+    name: ABI v1 Backward Compat (v1.1.0 bin -> ${{ inputs.lazcpp_tag || 'v1.5.1' }} lib, ${{ matrix.os_label }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -439,7 +439,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $newTag = "${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          $newTag = "${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-win64-win32.zip" -OutFile old.zip
           Expand-Archive -Path old.zip -DestinationPath sdk-old -Force
           Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$newTag/lazcpp-$newTag-win64-win32.zip" -OutFile new.zip
@@ -462,7 +462,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $newTag = "${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          $newTag = "${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-win64-win32.zip" -OutFile old.zip
           Expand-Archive -Path old.zip -DestinationPath sdk-old -Force
           Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$newTag/lazcpp-$newTag-win64-win32.zip" -OutFile new.zip
@@ -485,7 +485,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake libqt5pas1 xvfb xauth
-          NEW_TAG="${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          NEW_TAG="${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           mkdir -p sdk-old sdk-new
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-linux-x64-qt5.tar.gz" | tar -xz --strip-components=1 -C sdk-old
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${NEW_TAG}/lazcpp-${NEW_TAG}-linux-x64-qt5.tar.gz" | tar -xz --strip-components=1 -C sdk-new
@@ -505,7 +505,7 @@ jobs:
         if: matrix.os_label == 'macos-arm64'
         run: |
           set -euo pipefail
-          NEW_TAG="${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          NEW_TAG="${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           mkdir -p sdk-old sdk-new
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-macos-arm64-cocoa.tar.gz" | tar -xz --strip-components=1 -C sdk-old
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${NEW_TAG}/lazcpp-${NEW_TAG}-macos-arm64-cocoa.tar.gz" | tar -xz --strip-components=1 -C sdk-new
@@ -548,7 +548,7 @@ jobs:
 
       - name: Download lazcpp SDK
         run: |
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           mkdir -p sdk
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-${{ matrix.ws }}.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -669,7 +669,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $tag = "${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          $tag = "${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
           Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
           $sdkDir = (Resolve-Path sdk).Path
@@ -719,7 +719,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = "${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          $tag = "${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
           Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
 
@@ -886,7 +886,7 @@ jobs:
       - name: Download lazcpp SDK, build static & verify
         run: |
           set -euo pipefail
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           mkdir -p sdk
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-${{ matrix.arch }}-${{ matrix.ws }}.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -922,7 +922,7 @@ jobs:
       - name: Download lazcpp SDK, build static .app with Hardened Runtime & verify
         run: |
           set -euo pipefail
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           mkdir -p sdk
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-macos-${{ matrix.arch }}-cocoa.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -976,7 +976,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake libqt5pas1 xvfb libx11-dev libxtst-dev xauth
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           mkdir -p sdk
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-qt5.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -993,7 +993,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake clang libqt5pas1 xvfb libx11-dev libxtst-dev xauth
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           mkdir -p sdk "$RUNNER_TEMP/lfm_corpus" "$RUNNER_TEMP/fuzz-artifacts"
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-qt5.tar.gz" \
             | tar -xz --strip-components=1 -C sdk
@@ -1014,20 +1014,20 @@ jobs:
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
             ./build-fuzz/fuzz_lfm_load "$RUNNER_TEMP/lfm_corpus" -max_total_time=15 -max_len=4096 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/lfm-"
 
-      - name: Run RTTI Props libFuzzer (non-gating; tracks open LAB-29)
+      - name: Run RTTI Props libFuzzer (non-gating; discovery)
         continue-on-error: true
         if: always() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'
         run: |
-          # Known open finding LAB-29: lazcpp laz_prop_set_int passes out-of-range enum ints (e.g. Align=INT32_MAX) directly to SetOrdProp -> SIGSEGV.
+          # LAB-29 (Align=INT32_MAX) is fixed in v1.5.1; kept non-gating to track a newly discovered SIGFPE (~39k iters) pending triage.
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
             ./build-fuzz/fuzz_rtti_props "$RUNNER_TEMP/seeded/corpus-lfm-seeded" -max_total_time=10 -max_len=4096 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/rtti-"
 
-      - name: Experimental Image Codecs libFuzzer (non-gating; tracks open LAB-28)
+      - name: Experimental Image Codecs libFuzzer (non-gating; discovery)
         continue-on-error: true
         if: always() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'
         run: |
-          # Known open finding LAB-28: FPC 3.2.2 TFPReaderPNM.ReadInteger stack overflow (rewritten in FPC main).
+          # LAB-28 (FPC 3.2.2 PNM overflow) is guarded in v1.5.1; kept non-gating to track a newly discovered 40B GIF89a timeout pending triage.
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
             ./build-fuzz/fuzz_image_codecs "$RUNNER_TEMP/seeded/corpus-img-seeded" -max_total_time=10 -max_len=8192 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/img-"
@@ -1046,7 +1046,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $tag = "${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          $tag = "${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
           Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
           $sdkDir = (Resolve-Path sdk).Path
@@ -1068,7 +1068,7 @@ jobs:
         if: matrix.kind == 'mac-asan'
         run: |
           set -euo pipefail
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.0' }}"
+          TAG="${{ inputs.lazcpp_tag || 'v1.5.1' }}"
           mkdir -p sdk
           curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-macos-arm64-cocoa.tar.gz" \
             | tar -xz --strip-components=1 -C sdk

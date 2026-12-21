@@ -460,7 +460,51 @@ LAB_TEST("graphics/v150_hardening_regression", ctx) {
     LAB_CHECK(ctx, LAZ_INVOKE(laz_call_method, tv, "EndUpdate", nullptr, 0, nullptr) == LAZ_OK,
               "unpaired TTreeView.EndUpdate must return LAZ_OK");
 
-    ctx.noteMetric("bmpNeg=5/5 endUpdate=2/2 errHook=ok");
+    // LAB-29 (v1.5.1): ordinal/enum bounds checks prevent SetOrdProp crashes
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "Align", 2147483647) == LAZ_ERR_INVALID,
+              "LAB-29 Align=INT32_MAX must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "Align", -1) == LAZ_ERR_INVALID,
+              "LAB-29 Align=-1 must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "Anchors", -1) == LAZ_ERR_INVALID,
+              "LAB-29 Anchors=-1 must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "Color", static_cast<int64_t>(0x8000000Fu)) == LAZ_OK,
+              "LAB-29 valid system TColor must return LAZ_OK");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_int, form->raw(), "Visible", 256) == LAZ_OK,
+              "LAB-29 Boolean 256 must normalize cleanly");
+    int64_t visOut = 0;
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_get_int, form->raw(), "Visible", &visOut) == LAZ_OK && visOut == 1,
+              "LAB-29 Boolean 256 must normalize to 1");
+
+    // LAB-28 (v1.5.1): malformed PNM headers rejected before FPC 3.2.2 TFPReaderPNM.ReadInteger
+    auto writeRaw = [](const std::filesystem::path &path, const uint8_t *data, size_t len) {
+        std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char *>(data), static_cast<std::streamsize>(len));
+        return ofs.good();
+    };
+    const uint8_t badPnm[] = {
+        'P','6',10,'2',' ','3',10,'2','5','5',0xF4,0x00,0xFF,0xFF,0xFF,0x00,0xFF,0xFF,0x00,0xFF,0xFF,0xFF,0xFF
+    };
+    const char maxvalPnm[] = "P6\n1 1\n99999\n\x00\x00\x00";
+    const char badP3[]     = "P3\n1 1\n255\n12345678 0 0\n";
+    const char pamP7[]     = "P7\nWIDTH 1\nHEIGHT 1\nENDHDR\n\x00";
+    const char okP3[]      = "P3\n2 1\n255\n255 0 0  0 255 0\n";
+    auto pBadPnm = tmpDir.child("bad.pnm");
+    auto pMaxPnm = tmpDir.child("maxval.pnm");
+    auto pBadP3  = tmpDir.child("bad_p3.pnm");
+    auto pPam    = tmpDir.child("pam.pnm");
+    auto pOkP3   = tmpDir.child("ok_p3.pnm");
+    LAB_CHECK(ctx, writeRaw(pBadPnm, badPnm, sizeof(badPnm)), "write bad.pnm");
+    LAB_CHECK(ctx, writeRaw(pMaxPnm, reinterpret_cast<const uint8_t *>(maxvalPnm), sizeof(maxvalPnm) - 1), "write maxval.pnm");
+    LAB_CHECK(ctx, writeRaw(pBadP3,  reinterpret_cast<const uint8_t *>(badP3),     sizeof(badP3) - 1),     "write bad_p3.pnm");
+    LAB_CHECK(ctx, writeRaw(pPam,    reinterpret_cast<const uint8_t *>(pamP7),     sizeof(pamP7) - 1),     "write pam.pnm");
+    LAB_CHECK(ctx, writeRaw(pOkP3,   reinterpret_cast<const uint8_t *>(okP3),      sizeof(okP3) - 1),      "write ok_p3.pnm");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pBadPnm).c_str()) == LAZ_ERR_INVALID, "bad.pnm must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pMaxPnm).c_str()) == LAZ_ERR_INVALID, "maxval.pnm must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pBadP3).c_str())  == LAZ_ERR_INVALID, "bad_p3.pnm must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pPam).c_str())    == LAZ_ERR_INVALID, "pam.pnm must return LAZ_ERR_INVALID");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pOkP3).c_str())   == LAZ_OK,          "ok_p3.pnm must return LAZ_OK");
+
+    ctx.noteMetric("bmpNeg=5/5 pnmNeg=4/4 pnmOk=1/1 endUpdate=2/2 ordBounds=ok errHook=ok");
     form->hide();
     ctx.clearForensics();
 }
