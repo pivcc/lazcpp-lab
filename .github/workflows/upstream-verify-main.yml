@@ -27,7 +27,6 @@ jobs:
           echo "FPC_VER=$(fpc -iV)" | tee -a "$GITHUB_ENV"
           make -C /tmp/lazarus-main/packager/registration -j"$(nproc)"
           make -C /tmp/lazarus-main/components/lazutils -j"$(nproc)"
-          make -C /tmp/lazarus-main/components/freetype -j"$(nproc)"
           make -C /tmp/lazarus-main/lcl LCL_PLATFORM=qt5 -j"$(nproc)"
           make -C /tmp/lazarus-main/lcl LCL_PLATFORM=nogui -j"$(nproc)"
 
