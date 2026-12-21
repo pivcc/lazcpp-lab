@@ -1,0 +1,148 @@
+name: Verify Lazarus #42819 Fix (main, Before vs After)
+
+on:
+  push:
+    branches: [verify/lazarus-42819-fix]
+  workflow_dispatch:
+
+env:
+  LAZARUS_VERSION: '4.4'
+  FPC_VERSION: '3.2.2'
+
+jobs:
+  verify-42819-main-macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache FPC 3.2.2 installer (macOS arm64)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/laz-repro
+          key: fpc-${{ env.FPC_VERSION }}-macos-arm64-v1
+
+      - name: Install FPC 3.2.2 & clone Lazarus main
+        run: |
+          set -euo pipefail
+          BASE="https://sourceforge.net/projects/lazarus/files/Lazarus%20macOS%20aarch64/Lazarus%20${LAZARUS_VERSION}"
+          mkdir -p "$HOME/.cache/laz-repro"
+          FPC_DMG="$HOME/.cache/laz-repro/fpc-${FPC_VERSION}.dmg"
+          if [[ ! -f "$FPC_DMG" ]]; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A "Wget/1.21" -o "$FPC_DMG" "$BASE/fpc-${FPC_VERSION}.intelarm64-macosx.dmg/download"
+          fi
+          hdiutil attach "$FPC_DMG" -nobrowse -mountpoint /Volumes/FPCMount
+          PKG="$(find /Volumes/FPCMount -maxdepth 2 \( -name '*.mpkg' -o -name '*.pkg' \) | head -n 1)"
+          sudo installer -pkg "$PKG" -target /
+          hdiutil detach /Volumes/FPCMount
+          fpc -iV
+
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/lazarus/lazarus.git "$HOME/lazarus-main"
+          echo "LAZARUS_MAIN_SHA=$(git -C "$HOME/lazarus-main" rev-parse HEAD)"
+          echo "LAZARUS_MAIN_SUBJECT=$(git -C "$HOME/lazarus-main" log -1 --format=%s)"
+
+      - name: Build lazbuild + unpatched LCL (cocoa) and verify BEFORE & AFTER
+        run: |
+          set -euo pipefail
+          brew install lld >/dev/null
+          LAZ_ROOT="$HOME/lazarus-main"
+          PATCH="$GITHUB_WORKSPACE/repro/lazarus-42819/lazarus-42819.patch"
+
+          mkdir -p /tmp/verify42819/ldshim
+          cat > /tmp/verify42819/ldshim/ld <<'SHIM'
+          #!/bin/bash
+          args=()
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              -order_file) shift $(( $# >= 2 ? 2 : $# )) ;;
+              -no_dead_strip_inits_and_terms) shift ;;
+              -multiply_defined) shift $(( $# >= 2 ? 2 : $# )) ;;
+              -macosx_version_min|-macos_version_min) args+=(-platform_version macos "$2" "$2"); shift 2 ;;
+              *) args+=("$1"); shift ;;
+            esac
+          done
+          exec /opt/homebrew/opt/lld/bin/ld64.lld "${args[@]}"
+          SHIM
+          chmod +x /tmp/verify42819/ldshim/ld
+
+          MAKE_OPT="-gw -O1 -FD/tmp/verify42819/ldshim"
+          make -C "$LAZ_ROOT" lazbuild PP="$(command -v fpc)" OPT="$MAKE_OPT"
+          "$LAZ_ROOT/lazbuild" --lazarusdir="$LAZ_ROOT" --ws=cocoa --opt="$MAKE_OPT" "$LAZ_ROOT/lcl/interfaces/lcl.lpk"
+
+          compile_repro() {
+            rm -f /tmp/verify42819/verify42819 /tmp/verify42819/*.o /tmp/verify42819/*.ppu
+            fpc -Paarch64 -Tdarwin -MObjFPC -Scghi -gl -gw -O1 \
+              -dLCL -dLCLcocoa -dcocoa -dNoCarbon \
+              -k-weak_framework -kAppKit \
+              -k-weak_framework -kUserNotifications \
+              -FD/tmp/verify42819/ldshim \
+              -Fu"$LAZ_ROOT/lcl/units/aarch64-darwin/cocoa" \
+              -Fu"$LAZ_ROOT/lcl/units/aarch64-darwin" \
+              -Fu"$LAZ_ROOT/components/freetype/lib/aarch64-darwin" \
+              -Fu"$LAZ_ROOT/components/lazutils/lib/aarch64-darwin" \
+              -Fu"$LAZ_ROOT/packager/units/aarch64-darwin" \
+              -FU/tmp/verify42819 -FE/tmp/verify42819 \
+              repro/lazarus-42819/verify42819.lpr
+          }
+
+          # macOS 15 VM default is Overlay (1); force Legacy (0) for this job only and restore on exit.
+          OLD_SB="$(defaults read -g AppleShowScrollBars 2>/dev/null || echo "__UNSET__")"
+          restore_sb() {
+            if [[ "$OLD_SB" == "__UNSET__" ]]; then
+              defaults delete -g AppleShowScrollBars 2>/dev/null || true
+            else
+              defaults write -g AppleShowScrollBars -string "$OLD_SB" 2>/dev/null || true
+            fi
+          }
+          trap restore_sb EXIT
+          defaults write -g AppleShowScrollBars -string Always
+          echo "AppleShowScrollBars=$(defaults read -g AppleShowScrollBars)"
+
+          echo "==================== PHASE 1: UNPATCHED MAIN ===================="
+          compile_repro
+          BEFORE_CRASHES=0
+          for m in A_free B_release_idle C_release_fifo D_release_only; do
+            echo "--- BEFORE $m ---"
+            set +e
+            perl -e 'alarm 20; exec @ARGV' -- /tmp/verify42819/verify42819 "$m"
+            RC=$?
+            set -e
+            echo "EXIT_CODE=$RC"
+            if [[ "$RC" -ne 0 ]]; then
+              BEFORE_CRASHES=$((BEFORE_CRASHES + 1))
+              perl -e 'alarm 30; exec @ARGV' -- \
+                lldb --batch -o "run" -k "bt 12" -k "quit" -- /tmp/verify42819/verify42819 "$m" || true
+            fi
+          done
+          echo "BEFORE_CRASHES=$BEFORE_CRASHES"
+          if [[ "$BEFORE_CRASHES" -eq 0 ]]; then
+            echo "ERROR: Expected unpatched Lazarus main to reproduce the crash!" >&2
+            exit 1
+          fi
+
+          echo "==================== PHASE 2: PATCHED MAIN ===================="
+          git -C "$LAZ_ROOT" apply --check "$PATCH"
+          git -C "$LAZ_ROOT" apply "$PATCH"
+          git -C "$LAZ_ROOT" diff --stat
+
+          "$LAZ_ROOT/lazbuild" --lazarusdir="$LAZ_ROOT" --ws=cocoa --opt="$MAKE_OPT" "$LAZ_ROOT/lcl/interfaces/lcl.lpk"
+          compile_repro
+
+          FAILED=0
+          for m in A_free B_release_idle C_release_fifo D_release_only E_switch_free_first F_switch_free_second G_free_form H_live_adjust; do
+            echo "--- AFTER $m ---"
+            set +e
+            OUT="$(perl -e 'alarm 20; exec @ARGV' -- /tmp/verify42819/verify42819 "$m" 2>&1)"
+            RC=$?
+            set -e
+            echo "$OUT"
+            echo "EXIT_CODE=$RC"
+            if [[ "$RC" -ne 0 ]] || [[ "$OUT" != *"RESULT=$m SURVIVED"* ]]; then
+              echo "FAIL: $m" >&2
+              FAILED=$((FAILED + 1))
+            fi
+          done
+          if [[ "$FAILED" -ne 0 ]]; then
+            echo "ERROR: $FAILED case(s) failed after applying patch!" >&2
+            exit 1
+          fi
+          echo "ALL_8_CASES_PASSED_ON_PATCHED_LAZARUS_MAIN"
