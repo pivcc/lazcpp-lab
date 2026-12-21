@@ -1,0 +1,88 @@
+name: Upstream Lazarus main Verification (Pure Pascal)
+
+on:
+  push:
+    paths:
+      - 'upstream-repros/**'
+      - '.github/workflows/upstream-verify-main.yml'
+  workflow_dispatch:
+
+jobs:
+  verify-main-qt5:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FPC and Qt5 dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y fpc libqt5pas-dev libqt5pas1 xvfb gdb git
+
+      - name: Clone and build Lazarus main (LCL qt5 + nogui)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://gitlab.com/freepascal.org/lazarus/lazarus.git /tmp/lazarus-main
+          echo "LAZ_MAIN_SHA=$(git -C /tmp/lazarus-main rev-parse HEAD)" | tee -a "$GITHUB_ENV"
+          echo "FPC_VER=$(fpc -iV)" | tee -a "$GITHUB_ENV"
+          make -C /tmp/lazarus-main/packager/registration -j"$(nproc)"
+          make -C /tmp/lazarus-main/components/lazutils -j"$(nproc)"
+          make -C /tmp/lazarus-main/components/freetype -j"$(nproc)"
+          make -C /tmp/lazarus-main/lcl LCL_PLATFORM=qt5 -j"$(nproc)"
+          make -C /tmp/lazarus-main/lcl LCL_PLATFORM=nogui -j"$(nproc)"
+
+      - name: Compile standalone pure-Pascal reproducers
+        run: |
+          set -euo pipefail
+          LAZ=/tmp/lazarus-main
+          CPU=$(fpc -iTP)
+          OS=$(fpc -iTO)
+          fpc -Mobjfpc -Sh -gl -O1 \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}/nogui" \
+            -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/components/freetype/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+            -dLCL -dLCLnogui \
+            upstream-repros/lazarus-42820/repro_42820.lpr -o/tmp/repro_42820
+
+          for src in upstream-repros/lazarus-bmp-dib/repro_bmp_dib.lpr upstream-repros/lazarus-qt-checks/repro_qt_checks.lpr; do
+            out="/tmp/$(basename "$src" .lpr)"
+            fpc -Mobjfpc -Sh -gl -O1 \
+              -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+              -Fu"$LAZ/lcl/units/${CPU}-${OS}/qt5" \
+              -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+              -Fu"$LAZ/components/freetype/lib/${CPU}-${OS}" \
+              -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+              -dLCL -dLCLqt5 \
+              "$src" -o"$out"
+          done
+
+      - name: Run standalone repro matrix on Lazarus main
+        run: |
+          set -euo pipefail
+          echo "=== Environment: Lazarus main ${LAZ_MAIN_SHA} | FPC ${FPC_VER} ==="
+
+          echo "=== [1] LAB-18 / #42820 (LRSObjectTextToBinary) ==="
+          for m in end_in_list object_end object_end_nested dot_end_in_list; do
+            echo -n "  $m: "
+            timeout 3 /tmp/repro_42820 "$m" || echo "EXIT=$? (124=HANG)"
+          done
+
+          echo "=== [2] LAB-24 (TLazReaderDIB 70B BMP, dynamically generated) ==="
+          for m in minh clrused oom; do
+            echo -n "  $m: "
+            (ulimit -v 1048576; timeout 5 env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 800x600x24" /tmp/repro_bmp_dib "$m") || echo "EXIT=$?"
+          done
+
+          echo "=== [3] LAB-12 (TListView.ViewStyle runtime switch, Qt5) ==="
+          timeout 10 env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1024x768x24" \
+            /tmp/repro_qt_checks lab12 || echo "LAB12_EXIT=$?"
+
+          echo "=== [4] LAB-27 (TQtLineEdit.setText UAF, Qt5: Free vs ReleaseComponent) ==="
+          echo "--- lab27_free ---"
+          timeout 10 env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1024x768x24" \
+            gdb -batch -ex run -ex "bt 10" --args /tmp/repro_qt_checks lab27_free || echo "LAB27_FREE_EXIT=$?"
+          echo "--- lab27_release ---"
+          timeout 10 env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1024x768x24" \
+            /tmp/repro_qt_checks lab27_release || echo "LAB27_RELEASE_EXIT=$?"
