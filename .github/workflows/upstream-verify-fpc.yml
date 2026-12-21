@@ -16,10 +16,14 @@ on:
     paths:
       - 'upstream-repros/fpc-gif-lzw/**'
 
+permissions:
+  contents: read
+
 jobs:
   verify-fpc-gif:
     name: Pure-FPC TFPReaderGif Repros (3.2.2 + pinned upstream)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 

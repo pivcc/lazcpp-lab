@@ -29,6 +29,18 @@ on:
         default: standard
         required: false
 
+# Release bump note: update BOTH inputs.lazcpp_tag.default and env.DEFAULT_LAZCPP_TAG below.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.profile || (github.event_name == 'schedule' && 'deep' || 'standard') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DEFAULT_LAZCPP_TAG: v1.5.2
+  ABI_BASELINE_TAG: v1.1.0
+
 jobs:
   # ==========================================================================
   # Standard Matrix: Windows MSVC (x64 import/embedded/dynamic + x86 import)
@@ -36,6 +48,7 @@ jobs:
   windows:
     name: Windows (${{ matrix.arch }} / ${{ matrix.mode }})
     runs-on: windows-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -60,13 +73,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Download lazcpp SDK
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $tag = "${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          $url = "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip"
-          Invoke-WebRequest -Uri $url -OutFile sdk.zip
-          Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: win64-win32.zip
+          dest: sdk
 
       - name: Configure & Build (${{ matrix.mode }})
         shell: pwsh
@@ -102,14 +113,17 @@ jobs:
             $dllArg = @("--dll", $dllPath)
           }
           .\build\Release\lab_bundle_smoke.exe @dllArg --inspect out\bundle_smoke.png
+          $probeRc = 0
+          $PSNativeCommandUseErrorActionPreference = $false
           python scripts\run-lab.py --bin-dir build\Release --link-mode "${{ matrix.mode }}" --dll "$dllPath" --cov-dir "$covDir" --skip-main --include-unicode-dll-probe --report-json out\probes_report.json --junit out\probes_junit.xml
+          if ($LASTEXITCODE -ne 0) { $probeRc = $LASTEXITCODE }
           $mainRc = 0
-          try {
-            .\build\Release\lazcpp_lab.exe @dllArg --cycles $cycles --artifacts out --report-json out\report.json --junit out\junit.xml
-          } catch {
-            $mainRc = 1
-          }
+          .\build\Release\lazcpp_lab.exe @dllArg --cycles $cycles --artifacts out --report-json out\report.json --junit out\junit.xml
+          if ($LASTEXITCODE -ne 0) { $mainRc = $LASTEXITCODE }
+          $PSNativeCommandUseErrorActionPreference = $true
+          Write-Host "probeRc=$probeRc mainRc=$mainRc"
           python scripts\check-abi-coverage.py --header "$hdrPath" --cov-dir "$covDir" --platform win32
+          if ($probeRc -ne 0) { exit $probeRc }
           if ($mainRc -ne 0) { exit $mainRc }
 
       - name: Upload artifacts & forensics
@@ -126,16 +140,16 @@ jobs:
   windows-mingw:
     name: Windows (MinGW-w64 x64 / embedded)
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - name: Download lazcpp SDK
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $tag = "${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
-          Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: win64-win32.zip
+          dest: sdk
 
       - name: Configure, Build & Run with MinGW-w64 GCC + Ninja
         shell: pwsh
@@ -204,6 +218,7 @@ jobs:
   linux:
     name: Linux (${{ matrix.arch }} / ${{ matrix.ws }} / ${{ matrix.mode }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -247,11 +262,11 @@ jobs:
           sudo apt-get install -y ninja-build cmake gdb ${{ matrix.pkgs }}
 
       - name: Download lazcpp SDK
-        run: |
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          mkdir -p sdk
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-${{ matrix.arch }}-${{ matrix.ws }}.tar.gz" \
-            | tar -xz --strip-components=1 -C sdk
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: linux-${{ matrix.arch }}-${{ matrix.ws }}.tar.gz
+          dest: sdk
 
       - name: Configure & Build (${{ matrix.mode }})
         run: |
@@ -278,13 +293,16 @@ jobs:
           fi
           env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
             ./build/lab_bundle_smoke --inspect out/bundle_smoke.png
+          PROBE_RC=0
           env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
             python3 scripts/run-lab.py --bin-dir build --link-mode "${{ matrix.mode }}" "${DLL_ARGS[@]}" \
-            --cov-dir "$COV_DIR" --skip-main --report-json out/probes_report.json --junit out/probes_junit.xml
+            --cov-dir "$COV_DIR" --skip-main --report-json out/probes_report.json --junit out/probes_junit.xml || PROBE_RC=$?
           MAIN_RC=0
           LAZCPP_LAB_COV_DIR="$COV_DIR" env -u WAYLAND_DISPLAY ${{ matrix.env_vars }} xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
             ./build/lazcpp_lab --cycles "$CYCLES" --artifacts out --report-json out/report.json --junit out/junit.xml || MAIN_RC=$?
+          echo "PROBE_RC=$PROBE_RC MAIN_RC=$MAIN_RC"
           python3 scripts/check-abi-coverage.py --header "$PWD/sdk/include/lazcpp.h" --cov-dir "$COV_DIR" --platform linux
+          if [[ $PROBE_RC -ne 0 ]]; then exit $PROBE_RC; fi
           exit $MAIN_RC
 
       - name: Upload artifacts & forensics
@@ -301,6 +319,7 @@ jobs:
   linux-openeuler:
     name: Linux (openEuler 24.03 / gtk3 embedded)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     container:
       image: openeuler/openeuler:24.03-lts
     steps:
@@ -318,13 +337,17 @@ jobs:
 
       - uses: actions/checkout@v4
 
-      - name: Download lazcpp GTK3 SDK, Build & Smoke/Core Verification
+      - name: Download lazcpp GTK3 SDK
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: linux-x64-gtk3.tar.gz
+          dest: sdk
+
+      - name: Build & Smoke/Core Verification
         run: |
           set -euo pipefail
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          mkdir -p sdk out
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-gtk3.tar.gz" \
-            | tar -xz --strip-components=1 -C sdk
+          mkdir -p out
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=embedded -DCMAKE_PREFIX_PATH="$PWD/sdk"
           cmake --build build --target lab_bundle_smoke lazcpp_lab probe_fpu_mxcsr probe_exit_order compat_c11_consumer
           test ! -e build/liblazcpp.so
@@ -361,15 +384,16 @@ jobs:
   macos:
     name: macOS (arm64 / Cocoa .app bundle)
     runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - name: Download lazcpp SDK
-        run: |
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          mkdir -p sdk
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-macos-arm64-cocoa.tar.gz" \
-            | tar -xz --strip-components=1 -C sdk
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: macos-arm64-cocoa.tar.gz
+          dest: sdk
 
       - name: Configure & Build (with macOS .app bundle)
         run: |
@@ -400,6 +424,7 @@ jobs:
             --cov-dir "$COV_DIR" --skip-main --report-json out/probes_report.json --junit out/probes_junit.xml || PROBE_RC=$?
           MAIN_RC=0
           LAZCPP_LAB_COV_DIR="$COV_DIR" ./build/lazcpp_lab --cycles "$CYCLES" --artifacts out --report-json out/report.json --junit out/junit.xml || MAIN_RC=$?
+          echo "PROBE_RC=$PROBE_RC MAIN_RC=$MAIN_RC"
           python3 scripts/check-abi-coverage.py --header "$PWD/sdk/include/lazcpp.h" --cov-dir "$COV_DIR" --platform macos
           if [[ $PROBE_RC -ne 0 ]]; then exit $PROBE_RC; fi
           exit $MAIN_RC
@@ -416,35 +441,48 @@ jobs:
   # ABI v1 Binary Backward Compatibility (v1.1.0 bin -> target lib)
   # ==========================================================================
   abi-backward-compat:
-    name: ABI v1 Backward Compat (v1.1.0 bin -> ${{ inputs.lazcpp_tag || 'v1.5.2' }} lib, ${{ matrix.os_label }})
+    name: ABI v1 Backward Compat (${{ matrix.os_label }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
           - os_label: win64
             runner: windows-latest
+            asset: win64-win32.zip
           - os_label: win32
             runner: windows-latest
+            asset: win64-win32.zip
           - os_label: linux-qt5
             runner: ubuntu-22.04
+            asset: linux-x64-qt5.tar.gz
           - os_label: macos-arm64
             runner: macos-15
+            asset: macos-arm64-cocoa.tar.gz
     steps:
       - uses: actions/checkout@v4
 
-      - name: Win64 compile against v1.1.0, run against target DLL
+      - name: Download baseline SDK (${{ env.ABI_BASELINE_TAG }})
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ env.ABI_BASELINE_TAG }}
+          asset: ${{ matrix.asset }}
+          dest: sdk-old
+
+      - name: Download target SDK
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: ${{ matrix.asset }}
+          dest: sdk-new
+
+      - name: Win64 compile against ${{ env.ABI_BASELINE_TAG }}, run against target DLL
         if: matrix.os_label == 'win64'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $newTag = "${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-win64-win32.zip" -OutFile old.zip
-          Expand-Archive -Path old.zip -DestinationPath sdk-old -Force
-          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$newTag/lazcpp-$newTag-win64-win32.zip" -OutFile new.zip
-          Expand-Archive -Path new.zip -DestinationPath sdk-new -Force
-
           $oldSdk = (Resolve-Path sdk-old).Path
           cmake -S . -B build-abi -A x64 -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$oldSdk"
           cmake --build build-abi --config Release --target lab_bundle_smoke compat_c11_consumer
@@ -454,20 +492,14 @@ jobs:
           $out2 = .\build-abi\Release\lab_bundle_smoke.exe | Out-String
           Write-Host $out1
           Write-Host $out2
-          if ($out1 -notmatch "lazcpp (1\.([2-9]|[1-9][0-9]+)|[2-9]\.)") { throw "Expected newer runtime version, got: $out1" }
+          if ($out1 -notmatch "lazcpp (1\.([2-9]|[1-9][0-9]+)|([2-9]|[1-9][0-9]+)\.)") { throw "Expected newer runtime version, got: $out1" }
 
-      - name: Win32 (x86) compile against v1.1.0, run against target DLL
+      - name: Win32 (x86) compile against ${{ env.ABI_BASELINE_TAG }}, run against target DLL
         if: matrix.os_label == 'win32'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $newTag = "${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-win64-win32.zip" -OutFile old.zip
-          Expand-Archive -Path old.zip -DestinationPath sdk-old -Force
-          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$newTag/lazcpp-$newTag-win64-win32.zip" -OutFile new.zip
-          Expand-Archive -Path new.zip -DestinationPath sdk-new -Force
-
           $oldSdk = (Resolve-Path sdk-old).Path
           cmake -S . -B build-abi -A Win32 -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$oldSdk"
           cmake --build build-abi --config Release --target lab_bundle_smoke compat_c11_consumer
@@ -477,18 +509,14 @@ jobs:
           $out2 = .\build-abi\Release\lab_bundle_smoke.exe | Out-String
           Write-Host $out1
           Write-Host $out2
-          if ($out1 -notmatch "lazcpp (1\.([2-9]|[1-9][0-9]+)|[2-9]\.)") { throw "Expected newer runtime version, got: $out1" }
+          if ($out1 -notmatch "lazcpp (1\.([2-9]|[1-9][0-9]+)|([2-9]|[1-9][0-9]+)\.)") { throw "Expected newer runtime version, got: $out1" }
 
-      - name: Linux Qt5 compile against v1.1.0, run against target .so
+      - name: Linux Qt5 compile against ${{ env.ABI_BASELINE_TAG }}, run against target .so
         if: matrix.os_label == 'linux-qt5'
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake libqt5pas1 xvfb xauth
-          NEW_TAG="${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          mkdir -p sdk-old sdk-new
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-linux-x64-qt5.tar.gz" | tar -xz --strip-components=1 -C sdk-old
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${NEW_TAG}/lazcpp-${NEW_TAG}-linux-x64-qt5.tar.gz" | tar -xz --strip-components=1 -C sdk-new
 
           cmake -S . -B build-abi -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$PWD/sdk-old"
           cmake --build build-abi --target lab_bundle_smoke compat_c11_consumer
@@ -499,17 +527,12 @@ jobs:
           OUT2="$(env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb xvfb-run -a -s '-screen 0 1280x800x24' ./build-abi/lab_bundle_smoke)"
           echo "$OUT1"
           echo "$OUT2"
-          echo "$OUT1" | grep -qE "lazcpp (1\.([2-9]|[1-9][0-9]+)|[2-9]\.)"
+          echo "$OUT1" | grep -qE "lazcpp (1\.([2-9]|[1-9][0-9]+)|([2-9]|[1-9][0-9]+)\.)"
 
-      - name: macOS arm64 compile against v1.1.0, run against target .dylib
+      - name: macOS arm64 compile against ${{ env.ABI_BASELINE_TAG }}, run against target .dylib
         if: matrix.os_label == 'macos-arm64'
         run: |
           set -euo pipefail
-          NEW_TAG="${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          mkdir -p sdk-old sdk-new
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/v1.1.0/lazcpp-v1.1.0-macos-arm64-cocoa.tar.gz" | tar -xz --strip-components=1 -C sdk-old
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${NEW_TAG}/lazcpp-${NEW_TAG}-macos-arm64-cocoa.tar.gz" | tar -xz --strip-components=1 -C sdk-new
-
           cmake -S . -B build-abi -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$PWD/sdk-old"
           cmake --build build-abi --target lab_bundle_smoke compat_c11_consumer
 
@@ -519,7 +542,7 @@ jobs:
           OUT2="$(DYLD_LIBRARY_PATH="$PWD/build-abi" ./build-abi/lab_bundle_smoke)"
           echo "$OUT1"
           echo "$OUT2"
-          echo "$OUT1" | grep -qE "lazcpp (1\.([2-9]|[1-9][0-9]+)|[2-9]\.)"
+          echo "$OUT1" | grep -qE "lazcpp (1\.([2-9]|[1-9][0-9]+)|([2-9]|[1-9][0-9]+)\.)"
 
   # ==========================================================================
   # Deep / Nightly Profile: Suites 14-16 + HiDPI + Pure Wayland + BC6 ASan
@@ -528,6 +551,7 @@ jobs:
     name: Deep Torture (Linux ${{ matrix.ws }} — Suites 14-16 + HiDPI + Wayland + ASan)
     if: github.event_name == 'schedule' || inputs.profile == 'deep'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -547,11 +571,11 @@ jobs:
           sudo apt-get install -y ninja-build cmake gdb ${{ matrix.pkgs }}
 
       - name: Download lazcpp SDK
-        run: |
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          mkdir -p sdk
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-${{ matrix.ws }}.tar.gz" \
-            | tar -xz --strip-components=1 -C sdk
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: linux-x64-${{ matrix.ws }}.tar.gz
+          dest: sdk
 
       - name: Build Release + BC6 ASan/UBSan
         id: build
@@ -580,14 +604,20 @@ jobs:
             ./build/lab_scale_soak --soak-rounds 500
 
       - name: Run Experimental Extreme Chaos (non-gating; tracks open LAB-27)
+        id: extreme_chaos
         continue-on-error: true
-        if: always() && steps.build.outcome == 'success'
+        if: "!cancelled() && steps.build.outcome == 'success'"
         run: |
           env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" \
             ./build/lab_extreme_chaos --seeds 5 --steps 100
 
-      - name: Run BC6 ASan + UBSan (C++ wrapper & FFI boundary hygiene)
+      - name: Summarize Extreme Chaos outcome
         if: always() && steps.build.outcome == 'success'
+        run: |
+          echo "- **Extreme Chaos (${{ matrix.ws }}, tracks open \`LAB-27\`)**: outcome=\`${{ steps.extreme_chaos.outcome }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run BC6 ASan + UBSan (C++ wrapper & FFI boundary hygiene)
+        if: "!cancelled() && steps.build.outcome == 'success'"
         run: |
           # new_delete_type_mismatch=0 silences upstream Qt5 qtthemes.pas (QStyleOptionComplex
           # freed via delete (QStyleOption*)) while keeping UAF, OOB, double-free, and UBSan active.
@@ -599,7 +629,7 @@ jobs:
             ./build-asan/lab_chaos_fuzz --seed 7 --steps 500 --fuzz-iters 200
 
       - name: Run HiDPI (150%/200%) & Host Theme Overrides
-        if: always() && steps.build.outcome == 'success'
+        if: "!cancelled() && steps.build.outcome == 'success'"
         run: |
           env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb QT_SCALE_FACTOR=1.5 GDK_BACKEND=x11 GDK_SCALE=2 \
             xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 144" \
@@ -612,7 +642,7 @@ jobs:
             ./build/lazcpp_lab --filter "contracts/*,lfm/*"
 
       - name: Run Pure Wayland Headless Compositor (Weston)
-        if: always() && steps.build.outcome == 'success'
+        if: "!cancelled() && steps.build.outcome == 'success'"
         run: |
           set -euo pipefail
           export XDG_RUNTIME_DIR="/tmp/xdg-weston-$$"
@@ -643,7 +673,7 @@ jobs:
             ./build/lazcpp_lab --filter "contracts/*,lifecycle/*,abi/*,lfm/*" || {
               echo "--- gdb backtrace (wayland) ---" >&2
               env -u DISPLAY WAYLAND_DISPLAY=wayland-1 ${{ matrix.wayland_env }} \
-                gdb -batch -ex run -ex "bt 30" --args ./build/lazcpp_lab --filter "abi/runtime_140_c_api_pos_and_neg_matrix" >&2 || true
+                gdb -batch -ex run -ex "bt 30" --args ./build/lazcpp_lab --filter "contracts/*,lifecycle/*,abi/*,lfm/*" >&2 || true
               echo "--- weston.log ---" >&2
               cat /tmp/weston.log >&2 || true
               exit 1
@@ -661,17 +691,22 @@ jobs:
     name: Deep Torture (Win64 — Suites 14-16)
     if: github.event_name == 'schedule' || inputs.profile == 'deep'
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download lazcpp SDK & Build Deep Targets
+      - name: Download lazcpp SDK
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: win64-win32.zip
+          dest: sdk
+
+      - name: Build Deep Targets
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $tag = "${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
-          Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
           $sdkDir = (Resolve-Path sdk).Path
           cmake -S . -B build -A x64 -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$sdkDir"
           cmake --build build --config Release --target lab_exhaustive_rtti lab_chaos_fuzz lab_scale_soak compat_ex3_all_widgets lazcpp_lab
@@ -702,6 +737,7 @@ jobs:
     name: Static Windows (${{ matrix.label }})
     if: github.event_name == 'schedule' || inputs.profile == 'deep'
     runs-on: windows-latest
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -716,12 +752,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Download lazcpp SDK
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $tag = "${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
-          Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: win64-win32.zip
+          dest: sdk
 
       - name: Run Windows x64 full static matrix (MSVC /MT,/MTd,/MD,/MDd + clang-cl + MinGW-w64)
         if: matrix.mode == 'x64-full'
@@ -815,6 +850,7 @@ jobs:
     name: Static Linux (${{ matrix.arch }} / ${{ matrix.ws }})
     if: github.event_name == 'schedule' || inputs.profile == 'deep'
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -883,13 +919,16 @@ jobs:
           fi
           ldconfig -p | grep -i libQt6Pas
 
-      - name: Download lazcpp SDK, build static & verify
+      - name: Download lazcpp SDK
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: linux-${{ matrix.arch }}-${{ matrix.ws }}.tar.gz
+          dest: sdk
+
+      - name: Build static & verify
         run: |
           set -euo pipefail
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          mkdir -p sdk
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-${{ matrix.arch }}-${{ matrix.ws }}.tar.gz" \
-            | tar -xz --strip-components=1 -C sdk
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=static -DCMAKE_PREFIX_PATH="$PWD/sdk"
           cmake --build build --target lab_bundle_smoke compat_multi_tu compat_cpp11_consumer compat_strict_warnings probe_fpu_mxcsr probe_locale_signal probe_exit_order lazcpp_lab lab_chaos_fuzz
           ! ldd build/lab_bundle_smoke | grep -qi liblazcpp
@@ -908,6 +947,7 @@ jobs:
     name: Static macOS (${{ matrix.arch }} / Hardened Runtime .app)
     if: github.event_name == 'schedule' || inputs.profile == 'deep'
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -919,13 +959,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download lazcpp SDK, build static .app with Hardened Runtime & verify
+      - name: Download lazcpp SDK
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: macos-${{ matrix.arch }}-cocoa.tar.gz
+          dest: sdk
+
+      - name: Build static .app with Hardened Runtime & verify
         run: |
           set -euo pipefail
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          mkdir -p sdk
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-macos-${{ matrix.arch }}-cocoa.tar.gz" \
-            | tar -xz --strip-components=1 -C sdk
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=static -DLAZCPP_LAB_MACOS_BUNDLE=ON -DCMAKE_PREFIX_PATH="$PWD/sdk"
           cmake --build build --target lab_bundle_smoke compat_multi_tu compat_cpp11_consumer compat_strict_warnings probe_fpu_mxcsr probe_locale_signal probe_exit_order lazcpp_lab lab_chaos_fuzz
           ! otool -L build/lab_bundle_smoke.app/Contents/MacOS/lab_bundle_smoke | tail -n +2 | grep -qi liblazcpp
@@ -951,6 +994,7 @@ jobs:
     name: Deep Sanitizers (${{ matrix.label }})
     if: github.event_name == 'schedule' || inputs.profile == 'deep'
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -970,21 +1014,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Download lazcpp SDK (Linux TSan)
+        if: matrix.kind == 'linux-tsan'
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: linux-x64-qt5.tar.gz
+          dest: sdk
+
       - name: Linux TSan (AliveToken / postToUI / runOnUI / TLS storm)
         if: matrix.kind == 'linux-tsan'
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake libqt5pas1 xvfb libx11-dev libxtst-dev xauth
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          mkdir -p sdk
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-qt5.tar.gz" \
-            | tar -xz --strip-components=1 -C sdk
           cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZCPP_LINK_MODE=import -DLAZCPP_LAB_TSAN=ON -DCMAKE_PREFIX_PATH="$PWD/sdk"
           cmake --build build-tsan --target lazcpp_lab
           TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:ignore_noninstrumented_modules=1" \
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
             ./build-tsan/lazcpp_lab --filter "abi/multithread*,abi/worker_thread*,runtime_hazards/*"
+
+      - name: Download lazcpp SDK (Linux libFuzzer)
+        if: matrix.kind == 'linux-libfuzzer'
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: linux-x64-qt5.tar.gz
+          dest: sdk
 
       - name: Build Linux libFuzzer targets
         id: build_fuzz
@@ -993,10 +1049,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake clang libqt5pas1 xvfb libx11-dev libxtst-dev xauth
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          mkdir -p sdk "$RUNNER_TEMP/lfm_corpus" "$RUNNER_TEMP/fuzz-artifacts"
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-linux-x64-qt5.tar.gz" \
-            | tar -xz --strip-components=1 -C sdk
+          mkdir -p "$RUNNER_TEMP/lfm_corpus" "$RUNNER_TEMP/fuzz-artifacts"
           printf 'object F: TForm\n  Width = 300\n  Height = 200\n  object B: TButton\n    Caption = '\''OK'\''\n  end\nend\n' > "$RUNNER_TEMP/lfm_corpus/basic.lfm"
           printf 'object SeedF: TForm\n  Width = #00\n  Height = 200\n  object B1: TButton\n    Caption = ('\''hi'\''\n (end\nend\n' > "$RUNNER_TEMP/lfm_corpus/lab18.lfm"
           printf 'object end: TButton\n  Caption = '\''ok'\''\nend\n' > "$RUNNER_TEMP/lfm_corpus/named_end.lfm"
@@ -1008,15 +1061,16 @@ jobs:
           cmake --build build-fuzz --target fuzz_lfm_load fuzz_image_codecs fuzz_rtti_props
 
       - name: Run LFM/TPF0 libFuzzer
-        if: always() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'
+        if: "!cancelled() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'"
         run: |
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
             ./build-fuzz/fuzz_lfm_load "$RUNNER_TEMP/lfm_corpus" -max_total_time=15 -max_len=4096 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/lfm-"
 
       - name: Run RTTI Props libFuzzer (non-gating; discovery)
+        id: fuzz_rtti
         continue-on-error: true
-        if: always() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'
+        if: "!cancelled() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'"
         run: |
           # LAB-29 (Align=INT32_MAX, v1.5.1) & LAB-31 (ClientHeight/Width >100000, v1.5.2) fixed; kept non-gating to track a separate LCL RaiseGDBException (TLabel Invalid bounds) discovery lead (~96k iters).
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
@@ -1024,13 +1078,22 @@ jobs:
             ./build-fuzz/fuzz_rtti_props "$RUNNER_TEMP/seeded/corpus-lfm-seeded" -max_total_time=10 -max_len=4096 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/rtti-"
 
       - name: Experimental Image Codecs libFuzzer (non-gating; discovery)
+        id: fuzz_img
         continue-on-error: true
-        if: always() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'
+        if: "!cancelled() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'"
         run: |
           # LAB-28 (PNM, v1.5.1) & LAB-30 (FPC #42244 GIF LZW + SkipBlock hangs, v1.5.2) are guarded; kept non-gating for ongoing decoder discovery.
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0:new_delete_type_mismatch=0" \
             env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x800x24" \
             ./build-fuzz/fuzz_image_codecs "$RUNNER_TEMP/seeded/corpus-img-seeded" -max_total_time=10 -max_len=8192 -timeout=5 -rss_limit_mb=2048 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/img-"
+
+      - name: Summarize non-gating libFuzzer outcomes
+        if: always() && steps.build_fuzz.outcome == 'success' && matrix.kind == 'linux-libfuzzer'
+        run: |
+          {
+            echo "- **fuzz_rtti_props (non-gating)**: outcome=\`${{ steps.fuzz_rtti.outcome }}\`"
+            echo "- **fuzz_image_codecs (non-gating)**: outcome=\`${{ steps.fuzz_img.outcome }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Linux libFuzzer forensics
         if: "!cancelled() && matrix.kind == 'linux-libfuzzer'"
@@ -1040,15 +1103,20 @@ jobs:
           path: ${{ runner.temp }}/fuzz-artifacts/
           if-no-files-found: ignore
 
+      - name: Download lazcpp SDK (Windows ASan)
+        if: matrix.kind == 'win-asan'
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: win64-win32.zip
+          dest: sdk
+
       - name: Windows x64 MSVC ASan
         if: matrix.kind == 'win-asan'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $tag = "${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          Invoke-WebRequest -Uri "https://github.com/pivcc/lazcpp/releases/download/$tag/lazcpp-$tag-win64-win32.zip" -OutFile sdk.zip
-          Expand-Archive -Path sdk.zip -DestinationPath sdk -Force
           $sdkDir = (Resolve-Path sdk).Path
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsDir = & $vswhere -latest -property installationPath
@@ -1064,14 +1132,18 @@ jobs:
           .\build-asan\RelWithDebInfo\lazcpp_lab.exe --filter "contracts/*,lifecycle/*,abi/*,lfm/*,runtime_hazards/*" --cycles 6
           .\build-asan\RelWithDebInfo\lab_chaos_fuzz.exe --seed 7 --steps 200 --fuzz-iters 500
 
+      - name: Download lazcpp SDK (macOS ASan)
+        if: matrix.kind == 'mac-asan'
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: macos-arm64-cocoa.tar.gz
+          dest: sdk
+
       - name: macOS arm64 Clang ASan + UBSan
         if: matrix.kind == 'mac-asan'
         run: |
           set -euo pipefail
-          TAG="${{ inputs.lazcpp_tag || 'v1.5.2' }}"
-          mkdir -p sdk
-          curl -fSL "https://github.com/pivcc/lazcpp/releases/download/${TAG}/lazcpp-${TAG}-macos-arm64-cocoa.tar.gz" \
-            | tar -xz --strip-components=1 -C sdk
           cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZCPP_LINK_MODE=import -DLAZCPP_LAB_SANITIZE=ON -DCMAKE_PREFIX_PATH="$PWD/sdk"
           cmake --build build-asan --target lazcpp_lab lab_chaos_fuzz
           ASAN_OPTIONS="detect_leaks=0:handle_segv=0" UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \

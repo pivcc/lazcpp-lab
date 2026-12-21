@@ -7,9 +7,13 @@ on:
       - '.github/workflows/upstream-verify-main.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   verify-main-qt5:
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -39,7 +43,6 @@ jobs:
             -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
             -Fu"$LAZ/lcl/units/${CPU}-${OS}/nogui" \
             -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
-            -Fu"$LAZ/components/freetype/lib/${CPU}-${OS}" \
             -Fu"$LAZ/packager/units/${CPU}-${OS}" \
             -dLCL -dLCLnogui \
             upstream-repros/lazarus-42820/repro_42820.lpr -o/tmp/repro_42820
@@ -50,7 +53,6 @@ jobs:
               -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
               -Fu"$LAZ/lcl/units/${CPU}-${OS}/qt5" \
               -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
-              -Fu"$LAZ/components/freetype/lib/${CPU}-${OS}" \
               -Fu"$LAZ/packager/units/${CPU}-${OS}" \
               -dLCL -dLCLqt5 \
               "$src" -o"$out"

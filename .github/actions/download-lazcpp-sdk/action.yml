@@ -1,0 +1,76 @@
+name: Download lazcpp SDK
+description: Download and extract a lazcpp GitHub Release SDK archive with retries and layout verification
+
+inputs:
+  tag:
+    description: "lazcpp release tag (e.g. v1.5.2 or v1.1.0)"
+    required: true
+  asset:
+    description: "Archive filename suffix after lazcpp-<tag>- (e.g. win64-win32.zip or linux-x64-qt5.tar.gz)"
+    required: true
+  dest:
+    description: "Destination directory for extracted SDK"
+    required: false
+    default: "sdk"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Download & extract SDK (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        SDK_TAG: ${{ inputs.tag }}
+        SDK_ASSET: ${{ inputs.asset }}
+        SDK_DEST: ${{ inputs.dest }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+        if ([string]::IsNullOrWhiteSpace($env:SDK_TAG) -or [string]::IsNullOrWhiteSpace($env:SDK_ASSET)) {
+          throw "download-lazcpp-sdk requires non-empty 'tag' and 'asset' inputs"
+        }
+        $url = "https://github.com/pivcc/lazcpp/releases/download/$env:SDK_TAG/lazcpp-$env:SDK_TAG-$env:SDK_ASSET"
+        $tmpZip = Join-Path $env:RUNNER_TEMP ("lazcpp-" + [IO.Path]::GetRandomFileName() + ".zip")
+        try {
+          $downloaded = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              Write-Host "Downloading $url (attempt $attempt/3)..."
+              Invoke-WebRequest -Uri $url -OutFile $tmpZip
+              $downloaded = $true
+              break
+            } catch {
+              Write-Warning "Download attempt $attempt failed: $($_.Exception.Message)"
+              if ($attempt -lt 3) { Start-Sleep -Seconds 3 }
+            }
+          }
+          if (-not $downloaded) { throw "Failed to download $url after 3 attempts" }
+          New-Item -ItemType Directory -Force -Path $env:SDK_DEST | Out-Null
+          Expand-Archive -LiteralPath $tmpZip -DestinationPath $env:SDK_DEST -Force
+          $hdr = Join-Path $env:SDK_DEST 'include\lazcpp.h'
+          if (-not (Test-Path -LiteralPath $hdr -PathType Leaf)) { throw "Extracted SDK missing expected header: $hdr" }
+        } finally {
+          if (Test-Path -LiteralPath $tmpZip) { Remove-Item -Force -LiteralPath $tmpZip -ErrorAction SilentlyContinue }
+        }
+
+    - name: Download & extract SDK (Unix)
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        SDK_TAG: ${{ inputs.tag }}
+        SDK_ASSET: ${{ inputs.asset }}
+        SDK_DEST: ${{ inputs.dest }}
+      run: |
+        set -euo pipefail
+        if [ -z "${SDK_TAG}" ] || [ -z "${SDK_ASSET}" ]; then
+          echo "download-lazcpp-sdk requires non-empty 'tag' and 'asset' inputs" >&2
+          exit 1
+        fi
+        URL="https://github.com/pivcc/lazcpp/releases/download/${SDK_TAG}/lazcpp-${SDK_TAG}-${SDK_ASSET}"
+        TMP_ARC="$(mktemp "${RUNNER_TEMP:-/tmp}/lazcpp-XXXXXX.tar.gz")"
+        trap 'rm -f "$TMP_ARC"' EXIT
+        echo "Downloading ${URL}..."
+        curl -fSL --retry 3 --retry-connrefused --retry-delay 3 -o "$TMP_ARC" "$URL"
+        mkdir -p "$SDK_DEST"
+        tar -xzf "$TMP_ARC" --strip-components=1 -C "$SDK_DEST"
+        test -f "$SDK_DEST/include/lazcpp.h" || { echo "Extracted SDK missing $SDK_DEST/include/lazcpp.h" >&2; exit 1; }
