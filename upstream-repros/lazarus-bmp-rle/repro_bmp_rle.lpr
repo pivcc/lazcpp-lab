@@ -57,13 +57,13 @@ var
 begin
   Mode := ParamStr(1);
   if Mode = 'rle8_oob_terminated' then
-    // 2x1 8bpp BI_RLE8 (FReadSize=4, FLineBuf=7B); writes 255x 0x41 past heap buffer
+    // 2x1 8bpp BI_RLE8 (FReadSize=4, FLineBuf=7B); writes 255x 0x41 total (248B past buffer)
     Data := MakeRleBmp(2, 1, 8, 1, [$FF, $41, $00, $01])
   else if Mode = 'rle8_oob_unterm' then
     // No EOL/EOB; unchecked Stream.Read keeps repeating [$FF, $41] across heap
     Data := MakeRleBmp(2, 1, 8, 1, [$FF, $41])
   else if Mode = 'rle4_oob_terminated' then
-    // 2x1 4bpp BI_RLE4 (FReadSize=4, FLineBuf=7B); writes 128x 0x41 past heap buffer
+    // 2x1 4bpp BI_RLE4 (FReadSize=4, FLineBuf=7B); writes 128x 0x41 total (121B past buffer)
     Data := MakeRleBmp(2, 1, 4, 2, [$FF, $41, $00, $01])
   else if Mode = 'rle4_oob_unterm' then
     Data := MakeRleBmp(2, 1, 4, 2, [$FF, $41])
@@ -82,11 +82,12 @@ begin
     // Odd nibble continuation (3 nibbles) + 15 literal nibbles on 4-byte scanline (7B FLineBuf)
     Data := MakeRleBmp(2, 1, 4, 2, [$03, $10, $00, $0F, $11, $11, $11, $11, $11, $11, $11, $11, $00, $01])
   else if Mode = 'valid_rle8' then
-    // 4x2 valid BI_RLE8: row 0 encoded(4x1)+EOL, row 1 literal(3: 1,0,1 + pad)+encoded(1x0)+EOB
+    // 4x2 bottom-up valid BI_RLE8: stream row 0 (y=1) encoded(4x1)+EOL,
+    //   stream row 1 (y=0) literal(3: 1,0,1 + pad)+encoded(1x0)+EOB
     Data := MakeRleBmp(4, 2, 8, 1, [$04, $01, $00, $00, $00, $03, $01, $00, $01, $00, $01, $00, $00, $01])
   else if Mode = 'valid_rle4' then
-    // 4x2 valid BI_RLE4: row 0 odd encoded(3: 1,0,1)+encoded(1: 0)+EOL,
-    //                    row 1 odd encoded(1: 1)+odd literal(3: 0,1,0)+EOB
+    // 4x2 bottom-up valid BI_RLE4: stream row 0 (y=1) odd encoded(3: 1,0,1)+encoded(1: 0)+EOL,
+    //   stream row 1 (y=0) odd encoded(1: 1)+odd literal(3: 0,1,0)+EOB
     Data := MakeRleBmp(4, 2, 4, 2, [$03, $10, $01, $00, $00, $00, $01, $10, $00, $03, $01, $00, $00, $01])
   else
   begin
@@ -106,7 +107,8 @@ begin
       Img.LoadFromStream(MS, Reader);
       WriteLn(Mode, ': LOADED ', Img.Width, 'x', Img.Height);
       if Mode = 'valid_rle8' then
-        WriteLn(Mode, ': PIXELS r0c0=', Img.Colors[0, 0].Red, ' r1c0=', Img.Colors[0, 1].Red, ' r1c1=', Img.Colors[1, 1].Red, ' r1c2=', Img.Colors[2, 1].Red, ' r1c3=', Img.Colors[3, 1].Red)
+        WriteLn(Mode, ': PIXELS r0c0=', Img.Colors[0, 0].Red, ' r0c1=', Img.Colors[1, 0].Red, ' r0c2=', Img.Colors[2, 0].Red, ' r0c3=', Img.Colors[3, 0].Red,
+                ' r1c0=', Img.Colors[0, 1].Red, ' r1c1=', Img.Colors[1, 1].Red, ' r1c2=', Img.Colors[2, 1].Red, ' r1c3=', Img.Colors[3, 1].Red)
       else if Mode = 'valid_rle4' then
         WriteLn(Mode, ': PIXELS r0c0=', Img.Colors[0, 0].Red, ' r0c1=', Img.Colors[1, 0].Red, ' r0c2=', Img.Colors[2, 0].Red, ' r0c3=', Img.Colors[3, 0].Red,
                 ' r1c0=', Img.Colors[0, 1].Red, ' r1c1=', Img.Colors[1, 1].Red, ' r1c2=', Img.Colors[2, 1].Red, ' r1c3=', Img.Colors[3, 1].Red);

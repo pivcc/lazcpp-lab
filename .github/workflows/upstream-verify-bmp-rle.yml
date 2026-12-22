@@ -66,9 +66,10 @@ jobs:
 
             echo "=== BEFORE [heaptrc] $M ==="
             set +e
-            timeout 2 /tmp/repro_rle_before_gh "$M" 2>&1 | head -n 12
-            GHRC=${PIPESTATUS[0]}
+            GH_OUT=$(timeout 2 /tmp/repro_rle_before_gh "$M" 2>&1)
+            GHRC=$?
             set -e
+            head -n 12 <<< "$GH_OUT"
             echo "BEFORE_GH_${M}_RC=${GHRC}"
           done
 
@@ -259,6 +260,8 @@ jobs:
               "\n"
               "          if WriteNibble\n"
               "          then begin\n"
+              "            if ((NibbleCount div 2) + 1) > EndPtr - DstPtr then\n"
+              "              raise FPImageException.Create('RLE4 data exceeds scanline buffer');\n"
               "            // we cannot read directly into destination, so use temp buf\n"
               "            if TheStream.Read(Buf[0], ByteCount) <> ByteCount then\n"
               "              raise FPImageException.Create('Unexpected end of RLE4 stream');\n"
@@ -362,18 +365,38 @@ jobs:
 
           for M in rle8_oob_terminated rle8_oob_unterm rle4_oob_terminated rle4_oob_unterm rle8_abs_eof rle4_abs_eof rle8_abs_eof_short rle4_abs_eof_short rle4_odd_abs_oob valid_rle8 valid_rle4; do
             echo "=== AFTER [heaptrc -Criot] $M ==="
+            set +e
             OUT=$(timeout 2 /tmp/repro_rle_after_gh "$M" 2>&1)
+            RC=$?
+            set -e
             echo "$OUT"
-            echo "$OUT" | grep -q "0 unfreed memory blocks"
-            ! echo "$OUT" | grep -qiE "Wrong signature|Marked memory|EAccessViolation|SIGSEGV"
-            if [[ "$M" == "valid_rle8" ]]; then
-              echo "$OUT" | grep -q "LOADED 4x2"
-              echo "$OUT" | grep -q "PIXELS r0c0=65535 r1c0=65535 r1c1=65535 r1c2=65535 r1c3=65535"
-            elif [[ "$M" == "valid_rle4" ]]; then
-              echo "$OUT" | grep -q "LOADED 4x2"
-              echo "$OUT" | grep -q "PIXELS r0c0=65535 r0c1=0 r0c2=65535 r0c3=0 r1c0=65535 r1c1=0 r1c2=65535 r1c3=0"
-            else
-              echo "$OUT" | grep -q "EXCEPTION FPImageException"
+            echo "AFTER_GH_${M}_RC=${RC}"
+            test "$RC" -eq 0
+            if grep -qiE "Wrong signature|Marked memory|EAccessViolation|SIGSEGV|[1-9][0-9]* unfreed memory blocks" <<< "$OUT"; then
+              echo "FAIL: corruption or leak detected in $M"
+              exit 1
             fi
+            case "$M" in
+              valid_rle8)
+                grep -q "LOADED 4x2" <<< "$OUT"
+                grep -q "PIXELS r0c0=65535 r0c1=0 r0c2=65535 r0c3=0 r1c0=65535 r1c1=65535 r1c2=65535 r1c3=65535" <<< "$OUT"
+                ;;
+              valid_rle4)
+                grep -q "LOADED 4x2" <<< "$OUT"
+                grep -q "PIXELS r0c0=65535 r0c1=0 r0c2=65535 r0c3=0 r1c0=65535 r1c1=0 r1c2=65535 r1c3=0" <<< "$OUT"
+                ;;
+              rle8_abs_eof_short)
+                grep -q "EXCEPTION FPImageException: Unexpected end of RLE8 stream" <<< "$OUT"
+                ;;
+              rle4_abs_eof_short)
+                grep -q "EXCEPTION FPImageException: Unexpected end of RLE4 stream" <<< "$OUT"
+                ;;
+              rle8_*)
+                grep -q "EXCEPTION FPImageException: RLE8 data exceeds scanline buffer" <<< "$OUT"
+                ;;
+              rle4_*)
+                grep -q "EXCEPTION FPImageException: RLE4 data exceeds scanline buffer" <<< "$OUT"
+                ;;
+            esac
           done
           echo "ALL_AFTER_CHECKS_PASSED"
