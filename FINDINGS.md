@@ -36,6 +36,20 @@ Verified record of real defects uncovered by `lazcpp-lab` across Windows (`x64`/
 | FPC `fpreadbmp.pp` | `fcl-image/src/fpreadbmp.pp:257-258` (`main` `95cc7bbf`) | **Fixed in FPC `main`** (`#41648`, `e9cbc4d220`) | `BFI.ClrUsed` heap out-of-bounds write reproduces as `SIGSEGV` (`RC=139`) on FPC `3.2.2`, but is already fixed in FPC `main`. | Do not re-report upstream. Noted for FPC `3.2.2` baseline awareness. |
 | FPC `fpreadpnm.pp` (`LAB-28`) | `fcl-image/src/fpreadpnm.pp:111-125` (FPC `3.2.2`) | **Rewritten / fixed in FPC `main`**; guarded in `lazcpp v1.5.1` | `TFPReaderPNM.ReadInteger` uses `s: String[7]` and writes `s[Length(s)+1]` out-of-bounds on malformed PNM headers, causing a stack-buffer-overflow `SIGSEGV` (`RC=139`); caught automatically by `fuzz_image_codecs` (Run [`50763224882`](https://github.com/pivcc/lazcpp-lab/actions/runs/50763224882)). | Guarded in `v1.5.1` (`LazValidatePNMStream` in `laz_ops.pas`).<br>Regression: `graphics/v150_hardening_regression`. |
 
+### Additional Upstream Findings (Pending Filing — Confirmed Unfixed on Latest `main`)
+
+Detected locally by optional generic probe [`src/probes/probe_lfm_media_bounds.cpp`](src/probes/probe_lfm_media_bounds.cpp) (`-DLAZCPP_LAB_BUILD_MEDIA_PROBE=ON`, 97 generated `.lfm` `TImage.Picture.Data` cases; raw anomalies `61` Win64 / `40` Win32 on local pre-`v1.5.6` `lazcpp.dll`, deduplicated below) and independently confirmed via standalone pure-Pascal reproducers against latest upstream `main` source:
+
+| Upstream Repo / File | `main` Line | Root Cause | Verified Evidence |
+|---|---|---|---|
+| **FPC** `fcl-image/src/fpreadpng.pp` | `:896` | 32-bit `Integer` overflow in `l := ScanLineLength[rp] * ByteWidth` | 68–77B 16-bit RGBA PNG (`W=$20000001, H=1`): `x86_64-linux` (`-gh -Criot`) OOB read `EFBE,ADDE,EFBE` → `EAccessViolation`; `i386-win32` `TLazIntfImage` `EAccessViolation` + `EInvalidPointer` (`RC=217`) / probe `0xC0000374`. |
+| **FPC** `fcl-image/src/fpreadpng.pp` | `:180` | `ReadChunk` ignores `TheStream.Read(ChunkHeader/readCRC)` return values | 8B PNG signature only: uninitialized `ChunkHeader` yields stack-dependent `CRC check failed` vs `Chunk length exceeds stream length` vs Win32 `Out of memory` (`GetMem` on stack garbage). |
+| **FPC** `fcl-image/src/fpreadgif.pas` | `:403, 568, 586, 633, 641, 661` | Unchecked `Stream.Read` calls (`FDescriptor`, `hdr`, `descr`, `FInitialCodeSize`, `B`) and silent exit on truncated streams (`:583`) | 29–30B `GIF89a` (`i386-win32` `TGIFImage`): stack-dependent `Invalid palette index 92` vs `76`; `14B`/`26B` silently return `OK`. `x86_64-linux` `TFPReaderGif` `30B`: `EReadError`. |
+| **Lazarus** `components/lazutils/graphtype.pp` | `:1406` | `GetBitsPerLine` / `TRawImage.CreateData` 32/64-bit multiplication wrap | `i386-win32` `W=$08000001, H=1, 32bpp`: `BitsPerLine=32, DataSize=4` (probe `0xC0000005` across 32/24/16/8/4bpp); `x86_64-linux` `W=$20000000, H=$40000000`: `DataSize=0`. |
+| **Lazarus** `lcl/include/icon.inc` | `:827` | `TCustomIcon.ReadStream` ignores `Header`/`IconDir`/`PNGSig` `Read` returns and lacks `idCount`/`dwImageOffset` bounds checks | `i386-win32` `TIcon`: `4B` returns `OK` (`count=0`); `6B`/`22B` (`pngsig_eof`, `dwImageOffset=$7FFFFFF0`, `idCount=65535`) allocate `IconDir` unchecked and mis-route to `TLazReaderIconDIB`. |
+
+> **Scope note (`lazcpp`)**: `lazcpp`'s `laz_image_load_file` prechecks do not currently cover `.lfm`-embedded `Picture.Data` / `Glyph.Data` / `Icon.Data` blobs (separate local hardening item).
+
 > **Attribution note (`LAB-23`, formerly suspected `#1`)**: `idewindowintf.pas:1536` (`Screen.RemoveHandlerRemoveForm` AV on exit in `--preset full`) was verified via pure-Pascal Qt5 tests to exit `RC=0` normally and only crash (`RC=217`) when `Screen.Free; Screen := nil;` is called early by `lazcpp`'s `__laz_teardown`. Classified strictly as a **`lazcpp` teardown-order bug**, not an upstream Lazarus bug.
 
 ---

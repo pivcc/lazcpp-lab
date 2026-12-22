@@ -195,6 +195,17 @@ foreach(_probe IN ITEMS probe_fpu_mxcsr probe_locale_signal probe_exit_order pro
     endif()
 endforeach()
 
+option(LAZCPP_LAB_BUILD_MEDIA_PROBE "Build experimental probe_lfm_media_bounds target" OFF)
+if(LAZCPP_LAB_BUILD_MEDIA_PROBE)
+    add_executable(probe_lfm_media_bounds "src/probes/probe_lfm_media_bounds.cpp")
+    _lab_configure_helper_exe(probe_lfm_media_bounds)
+    if(MSVC)
+        target_compile_options(probe_lfm_media_bounds PRIVATE /W4 /wd4100 /wd4996)
+    else()
+        target_compile_options(probe_lfm_media_bounds PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+endif()
+
 # BC1: Multi-TU ODR link check
 add_executable(compat_multi_tu
     src/compat_checks/multi_tu_a.cpp
