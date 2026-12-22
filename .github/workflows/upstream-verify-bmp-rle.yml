@@ -1,0 +1,379 @@
+name: Upstream Lazarus main Verification (BMP RLE4/RLE8 Heap Overflow)
+
+on:
+  push:
+    paths:
+      - 'upstream-repros/lazarus-bmp-rle/**'
+      - '.github/workflows/upstream-verify-bmp-rle.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-bmp-rle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FPC and minimal LCL build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y fpc git python3
+
+      - name: Clone and build Lazarus main (BEFORE)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/lazarus/lazarus.git /tmp/lazarus-main
+          echo "LAZ_MAIN_SHA=$(git -C /tmp/lazarus-main rev-parse HEAD)" | tee -a "$GITHUB_ENV"
+          echo "FPC_VER=$(fpc -iV)" | tee -a "$GITHUB_ENV"
+          make -C /tmp/lazarus-main lazbuild PP="$(command -v fpc)"
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=nogui /tmp/lazarus-main/lcl/interfaces/lcl.lpk
+
+      - name: Compile and run BEFORE (release + heaptrc)
+        run: |
+          set -euo pipefail
+          LAZ=/tmp/lazarus-main
+          CPU=$(fpc -iTP)
+          OS=$(fpc -iTO)
+          echo "=== Environment: Lazarus main ${LAZ_MAIN_SHA} | FPC ${FPC_VER} ==="
+
+          fpc -Mobjfpc -Sh -gl -O1 \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}/nogui" \
+            -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+            -dLCL -dLCLnogui \
+            upstream-repros/lazarus-bmp-rle/repro_bmp_rle.lpr -o/tmp/repro_rle_before_rel
+
+          fpc -Mobjfpc -Sh -gl -gh -O1 \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}/nogui" \
+            -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+            -dLCL -dLCLnogui \
+            upstream-repros/lazarus-bmp-rle/repro_bmp_rle.lpr -o/tmp/repro_rle_before_gh
+
+          for M in rle8_oob_terminated rle8_oob_unterm rle4_oob_terminated rle4_oob_unterm rle8_abs_eof rle4_abs_eof rle8_abs_eof_short rle4_abs_eof_short rle4_odd_abs_oob valid_rle8 valid_rle4; do
+            echo "=== BEFORE [release] $M ==="
+            set +e
+            timeout 2 /tmp/repro_rle_before_rel "$M"
+            RC=$?
+            set -e
+            echo "BEFORE_REL_${M}_RC=${RC} (139=SIGSEGV, 124=HANG)"
+
+            echo "=== BEFORE [heaptrc] $M ==="
+            set +e
+            timeout 2 /tmp/repro_rle_before_gh "$M" 2>&1 | head -n 12
+            GHRC=${PIPESTATUS[0]}
+            set -e
+            echo "BEFORE_GH_${M}_RC=${GHRC}"
+          done
+
+      - name: Apply minimal bounds & Read checks in intfgraphics.pas and verify AFTER
+        run: |
+          set -euo pipefail
+          LAZ=/tmp/lazarus-main
+          CPU=$(fpc -iTP)
+          OS=$(fpc -iTO)
+
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("/tmp/lazarus-main/lcl/intfgraphics.pas")
+          s = p.read_text(encoding="utf-8")
+
+          old = (
+              "  procedure DoRLE4;\n"
+              "  var\n"
+              "    Head: array[0..1] of Byte;\n"
+              "    Value, NibbleCount, ByteCount: Byte;\n"
+              "    WriteNibble: Boolean;       // Set when only lower nibble needs to be written\n"
+              "    BufPtr, DstPtr: PByte;\n"
+              "    Buf: array[0..127] of Byte; // temp buffer to read nibbles\n"
+              "  begin\n"
+              "    DstPtr := @LineBuf[0];\n"
+              "    WriteNibble := False;\n"
+              "    while True do\n"
+              "    begin\n"
+              "      TheStream.Read(Head[0], 2);\n"
+              "      NibbleCount := Head[0];\n"
+              "\n"
+              "      if NibbleCount > 0 then\n"
+              "      begin\n"
+              "        if WriteNibble\n"
+              "        then begin\n"
+              "          // low nibble needs to be written\n"
+              "          // swap pixels so that they are in order after this nibble\n"
+              "          Value := (Head[1] shl 4) or (Head[1] shr 4);\n"
+              "          DstPtr^ := (DstPtr^ and $F0) or (Value and $0F);\n"
+              "          Inc(DstPtr);\n"
+              "          // we have written one\n"
+              "          Dec(NibbleCount);\n"
+              "        end\n"
+              "        else begin\n"
+              "          Value := Head[1];\n"
+              "        end;\n"
+              "        ByteCount := (NibbleCount + 1) div 2;\n"
+              "        FillChar(DstPtr^, ByteCount , Value);\n"
+              "        // if we have written an odd number of nibbles we still have to write one\n"
+              "        WriteNibble := NibbleCount and 1 = 1;\n"
+              "        Inc(DstPtr, ByteCount);\n"
+              "        // correct DstPtr if we still need to write a nibble\n"
+              "        if WriteNibble then Dec(DstPtr);\n"
+              "      end\n"
+              "      else begin\n"
+              "        NibbleCount := Head[1];\n"
+              "        case NibbleCount of\n"
+              "          0, 1: break;       // End of scanline or end of bitmap\n"
+              "          2: raise FPImageException.Create('RLE code #2 is not supported');\n"
+              "        else\n"
+              "          ByteCount := (NibbleCount + 1) div 2;\n"
+              "\n"
+              "          if WriteNibble\n"
+              "          then begin\n"
+              "            // we cannot read directly into destination, so use temp buf\n"
+              "            TheStream.Read(Buf[0], ByteCount);\n"
+              "            BufPtr := @Buf[0];\n"
+              "            repeat\n"
+              "              DstPtr^ := (DstPtr^ and $F0) or (BufPtr^ shr 4);\n"
+              "              Inc(DstPtr);\n"
+              "              Dec(NibbleCount);\n"
+              "              if NibbleCount = 0\n"
+              "              then begin\n"
+              "                // if we have written both nibbles\n"
+              "                WriteNibble := False;\n"
+              "                Break;\n"
+              "              end;\n"
+              "              DstPtr^ := (BufPtr^ shl 4);\n"
+              "              Inc(BufPtr);\n"
+              "              Dec(NibbleCount);\n"
+              "            until NibbleCount = 0;\n"
+              "          end\n"
+              "          else begin\n"
+              "            TheStream.Read(DstPtr^, ByteCount);\n"
+              "            // if we have written an odd number of nibbles we still have to write one\n"
+              "            WriteNibble := NibbleCount and 1 = 1;\n"
+              "            Inc(DstPtr, ByteCount);\n"
+              "            // correct DstPtr if we still need to write a nibble\n"
+              "            if WriteNibble then Dec(DstPtr);\n"
+              "          end;\n"
+              "\n"
+              "          // keep stream at word boundary\n"
+              "          if ByteCount and 1 = 1\n"
+              "          then TheStream.Seek(1, soCurrent);\n"
+              "        end;\n"
+              "      end;\n"
+              "\n"
+              "    end\n"
+              "  end;\n"
+              "\n"
+              "  procedure DoRLE8;\n"
+              "  var\n"
+              "    Head: array[0..1] of Byte;\n"
+              "    Value, Count: Byte;\n"
+              "    DstPtr: PByte;\n"
+              "  begin\n"
+              "    DstPtr := @LineBuf[0];\n"
+              "    while True do\n"
+              "    begin\n"
+              "      TheStream.Read(Head[0], 2);\n"
+              "      Count := Head[0];\n"
+              "      if Count > 0\n"
+              "      then begin\n"
+              "        Value := Head[1];\n"
+              "        FillChar(DstPtr^, Count, Value);\n"
+              "      end\n"
+              "      else begin\n"
+              "        Count := Head[1];\n"
+              "        case Count of\n"
+              "          0, 1: break;       // End of scanline or end of bitmap\n"
+              "          2: raise FPImageException.Create('RLE code #2 is not supported');\n"
+              "        else\n"
+              "          TheStream.Read(DstPtr^, Count);\n"
+              "          // keep stream at word boundary\n"
+              "          if Count and 1 = 1\n"
+              "          then TheStream.Seek(1, soCurrent);\n"
+              "        end;\n"
+              "      end;\n"
+              "\n"
+              "      Inc(DstPtr, Count);\n"
+              "    end\n"
+              "  end;"
+          )
+
+          new = (
+              "  procedure DoRLE4;\n"
+              "  var\n"
+              "    Head: array[0..1] of Byte;\n"
+              "    Value, NibbleCount, ByteCount: Byte;\n"
+              "    WriteNibble: Boolean;       // Set when only lower nibble needs to be written\n"
+              "    BufPtr, DstPtr, EndPtr: PByte;\n"
+              "    Buf: array[0..127] of Byte; // temp buffer to read nibbles\n"
+              "  begin\n"
+              "    DstPtr := @LineBuf[0];\n"
+              "    EndPtr := DstPtr + ReadSize;\n"
+              "    WriteNibble := False;\n"
+              "    while True do\n"
+              "    begin\n"
+              "      if TheStream.Read(Head[0], 2) <> 2 then\n"
+              "        break;\n"
+              "      NibbleCount := Head[0];\n"
+              "\n"
+              "      if NibbleCount > 0 then\n"
+              "      begin\n"
+              "        if WriteNibble\n"
+              "        then begin\n"
+              "          if DstPtr >= EndPtr then\n"
+              "            raise FPImageException.Create('RLE4 data exceeds scanline buffer');\n"
+              "          // low nibble needs to be written\n"
+              "          // swap pixels so that they are in order after this nibble\n"
+              "          Value := (Head[1] shl 4) or (Head[1] shr 4);\n"
+              "          DstPtr^ := (DstPtr^ and $F0) or (Value and $0F);\n"
+              "          Inc(DstPtr);\n"
+              "          // we have written one\n"
+              "          Dec(NibbleCount);\n"
+              "        end\n"
+              "        else begin\n"
+              "          Value := Head[1];\n"
+              "        end;\n"
+              "        ByteCount := (NibbleCount + 1) div 2;\n"
+              "        if ByteCount > EndPtr - DstPtr then\n"
+              "          raise FPImageException.Create('RLE4 data exceeds scanline buffer');\n"
+              "        if ByteCount > 0 then\n"
+              "          FillChar(DstPtr^, ByteCount , Value);\n"
+              "        // if we have written an odd number of nibbles we still have to write one\n"
+              "        WriteNibble := NibbleCount and 1 = 1;\n"
+              "        Inc(DstPtr, ByteCount);\n"
+              "        // correct DstPtr if we still need to write a nibble\n"
+              "        if WriteNibble then Dec(DstPtr);\n"
+              "      end\n"
+              "      else begin\n"
+              "        NibbleCount := Head[1];\n"
+              "        case NibbleCount of\n"
+              "          0, 1: break;       // End of scanline or end of bitmap\n"
+              "          2: raise FPImageException.Create('RLE code #2 is not supported');\n"
+              "        else\n"
+              "          ByteCount := (NibbleCount + 1) div 2;\n"
+              "\n"
+              "          if WriteNibble\n"
+              "          then begin\n"
+              "            // we cannot read directly into destination, so use temp buf\n"
+              "            if TheStream.Read(Buf[0], ByteCount) <> ByteCount then\n"
+              "              raise FPImageException.Create('Unexpected end of RLE4 stream');\n"
+              "            BufPtr := @Buf[0];\n"
+              "            repeat\n"
+              "              if DstPtr >= EndPtr then\n"
+              "                raise FPImageException.Create('RLE4 data exceeds scanline buffer');\n"
+              "              DstPtr^ := (DstPtr^ and $F0) or (BufPtr^ shr 4);\n"
+              "              Inc(DstPtr);\n"
+              "              Dec(NibbleCount);\n"
+              "              if NibbleCount = 0\n"
+              "              then begin\n"
+              "                // if we have written both nibbles\n"
+              "                WriteNibble := False;\n"
+              "                Break;\n"
+              "              end;\n"
+              "              if DstPtr >= EndPtr then\n"
+              "                raise FPImageException.Create('RLE4 data exceeds scanline buffer');\n"
+              "              DstPtr^ := (BufPtr^ shl 4);\n"
+              "              Inc(BufPtr);\n"
+              "              Dec(NibbleCount);\n"
+              "            until NibbleCount = 0;\n"
+              "          end\n"
+              "          else begin\n"
+              "            if ByteCount > EndPtr - DstPtr then\n"
+              "              raise FPImageException.Create('RLE4 data exceeds scanline buffer');\n"
+              "            if TheStream.Read(DstPtr^, ByteCount) <> ByteCount then\n"
+              "              raise FPImageException.Create('Unexpected end of RLE4 stream');\n"
+              "            // if we have written an odd number of nibbles we still have to write one\n"
+              "            WriteNibble := NibbleCount and 1 = 1;\n"
+              "            Inc(DstPtr, ByteCount);\n"
+              "            // correct DstPtr if we still need to write a nibble\n"
+              "            if WriteNibble then Dec(DstPtr);\n"
+              "          end;\n"
+              "\n"
+              "          // keep stream at word boundary\n"
+              "          if ByteCount and 1 = 1\n"
+              "          then TheStream.Seek(1, soCurrent);\n"
+              "        end;\n"
+              "      end;\n"
+              "\n"
+              "    end\n"
+              "  end;\n"
+              "\n"
+              "  procedure DoRLE8;\n"
+              "  var\n"
+              "    Head: array[0..1] of Byte;\n"
+              "    Value, Count: Byte;\n"
+              "    DstPtr, EndPtr: PByte;\n"
+              "  begin\n"
+              "    DstPtr := @LineBuf[0];\n"
+              "    EndPtr := DstPtr + ReadSize;\n"
+              "    while True do\n"
+              "    begin\n"
+              "      if TheStream.Read(Head[0], 2) <> 2 then\n"
+              "        break;\n"
+              "      Count := Head[0];\n"
+              "      if Count > 0\n"
+              "      then begin\n"
+              "        if Count > EndPtr - DstPtr then\n"
+              "          raise FPImageException.Create('RLE8 data exceeds scanline buffer');\n"
+              "        Value := Head[1];\n"
+              "        FillChar(DstPtr^, Count, Value);\n"
+              "      end\n"
+              "      else begin\n"
+              "        Count := Head[1];\n"
+              "        case Count of\n"
+              "          0, 1: break;       // End of scanline or end of bitmap\n"
+              "          2: raise FPImageException.Create('RLE code #2 is not supported');\n"
+              "        else\n"
+              "          if Count > EndPtr - DstPtr then\n"
+              "            raise FPImageException.Create('RLE8 data exceeds scanline buffer');\n"
+              "          if TheStream.Read(DstPtr^, Count) <> Count then\n"
+              "            raise FPImageException.Create('Unexpected end of RLE8 stream');\n"
+              "          // keep stream at word boundary\n"
+              "          if Count and 1 = 1\n"
+              "          then TheStream.Seek(1, soCurrent);\n"
+              "        end;\n"
+              "      end;\n"
+              "\n"
+              "      Inc(DstPtr, Count);\n"
+              "    end\n"
+              "  end;"
+          )
+          assert s.count(old) == 1, f"expected 1 match, got {s.count(old)}"
+          p.write_text(s.replace(old, new, 1), encoding="utf-8")
+          PY
+          git -C "$LAZ" diff lcl/intfgraphics.pas
+
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=nogui /tmp/lazarus-main/lcl/interfaces/lcl.lpk > /tmp/rebuild_lclbase.log 2>&1
+          echo "=== intfgraphics.pas diagnostics ==="
+          grep -i "intfgraphics.pas" /tmp/rebuild_lclbase.log || true
+
+          fpc -Mobjfpc -Sh -gl -gh -Criot -O1 \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}/nogui" \
+            -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+            -dLCL -dLCLnogui \
+            upstream-repros/lazarus-bmp-rle/repro_bmp_rle.lpr -o/tmp/repro_rle_after_gh
+
+          for M in rle8_oob_terminated rle8_oob_unterm rle4_oob_terminated rle4_oob_unterm rle8_abs_eof rle4_abs_eof rle8_abs_eof_short rle4_abs_eof_short rle4_odd_abs_oob valid_rle8 valid_rle4; do
+            echo "=== AFTER [heaptrc -Criot] $M ==="
+            OUT=$(timeout 2 /tmp/repro_rle_after_gh "$M" 2>&1)
+            echo "$OUT"
+            echo "$OUT" | grep -q "0 unfreed memory blocks"
+            ! echo "$OUT" | grep -qiE "Wrong signature|Marked memory|EAccessViolation|SIGSEGV"
+            if [[ "$M" == "valid_rle8" ]]; then
+              echo "$OUT" | grep -q "LOADED 4x2"
+              echo "$OUT" | grep -q "PIXELS r0c0=65535 r1c0=65535 r1c1=65535 r1c2=65535 r1c3=65535"
+            elif [[ "$M" == "valid_rle4" ]]; then
+              echo "$OUT" | grep -q "LOADED 4x2"
+              echo "$OUT" | grep -q "PIXELS r0c0=65535 r0c1=0 r0c2=65535 r0c3=0 r1c0=65535 r1c1=0 r1c2=65535 r1c3=0"
+            else
+              echo "$OUT" | grep -q "EXCEPTION FPImageException"
+            fi
+          done
+          echo "ALL_AFTER_CHECKS_PASSED"
