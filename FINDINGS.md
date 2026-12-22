@@ -2,7 +2,7 @@
 
 Verified record of real defects uncovered by `lazcpp-lab` across Windows (`x64`/`x86`/MinGW-w64), Linux (`x64`/`arm64`, Qt6/Qt5/GTK3/GTK2, Wayland, openEuler 24.03), and macOS (`arm64`/`x64`, Cocoa).
 
-- Latest baseline: [`lazcpp v1.5.4`](https://github.com/pivcc/lazcpp/releases/tag/v1.5.4) (Release CI [`50963210603`](https://github.com/pivcc/lazcpp/actions/runs/50963210603), 13/13 green, 22 assets; guards `LAB-33` BMP `BI_RLE4`/`BI_RLE8`) — previous `v1.5.3` `deep` Run [`50832389863`](https://github.com/pivcc/lazcpp-lab/actions/runs/50832389863) **32/32 green**
+- Latest baseline: [`lazcpp v1.5.4`](https://github.com/pivcc/lazcpp/releases/tag/v1.5.4) (Release CI [`50963210603`](https://github.com/pivcc/lazcpp/actions/runs/50963210603), 12/12 green, 1 skipped, 22 assets) · `deep` Run [`50965223119`](https://github.com/pivcc/lazcpp-lab/actions/runs/50965223119) **32/32 green**
 - Summary: **33 tracked items** (`30` fixed and closed with regression coverage, `1` closed false positive `LAB-14`, `2` open: `LAB-22`, `LAB-27`)
 - Discovery leads (non-gating `fuzz_rtti_props`, pending triage): stateful-only leads that do not reproduce standalone — `rtti-crash-29bfbeae...` (91,935 iters locally against `v1.5.3`, 0 ms standalone) and `rtti-timeout-42de623d...` (Run [`50806876940`](https://github.com/pivcc/lazcpp-lab/actions/runs/50806876940), 111 ms standalone).
 

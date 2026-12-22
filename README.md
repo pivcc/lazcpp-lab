@@ -8,18 +8,7 @@ Cross-platform conformance, fuzzing, sanitizer, and visual regression harness fo
 
 > Not an end-user library; this repository continuously torture-tests `lazcpp` releases across Windows (`x64` / `x86` / MinGW-w64), Linux (`x64` / `arm64`, Qt6 / Qt5 / GTK3 / GTK2, headless Wayland, openEuler 24.03), and macOS (`arm64` / `x64`, Cocoa), including ASan / UBSan / TSan / `libFuzzer`, ABI v1 backward compatibility (4 platforms), static/embedded/import/dynamic link modes, and 140/140 C API runtime coverage.
 
-- Latest verified target: [`lazcpp v1.5.4`](https://github.com/pivcc/lazcpp/releases/tag/v1.5.4) (Release CI [`50963210603`](https://github.com/pivcc/lazcpp/actions/runs/50963210603), 13/13 green, 22 assets; guards `LAB-33` BMP `BI_RLE4`/`BI_RLE8`) — previous `v1.5.3` `deep` Run [`50832389863`](https://github.com/pivcc/lazcpp-lab/actions/runs/50832389863) **32/32 green**
-
-## CI Matrix (12 Jobs · 16 Standard / 32 Deep Legs)
-
-| Tier | Job Group | Legs | Coverage |
-|---|---|---:|---|
-| Standard | Windows MSVC (`x64` import/embedded/dynamic, `x86` import) & MinGW-w64 | 5 | Bundles, probes, 140/140 ABI coverage |
-| Standard | Linux (`x64` Qt6/Qt5/GTK3/GTK2, `arm64` Qt5) & openEuler 24.03 | 6 | Xvfb, probes, 140/140 ABI coverage |
-| Standard | macOS 15 (`arm64` Cocoa `.app` bundle) & ABI v1 Backward Compat (4 OS) | 5 | Codesign, `v1.1.0` bin → target runtime |
-| Deep / Nightly | Torture (`deep-linux-torture` Qt5/GTK3, `deep-windows-torture`) | 3 | EX1–EX3, chaos/WAL, 500-round soak, HiDPI, Weston Wayland, ASan+UBSan |
-| Deep / Nightly | Static Link (`static-windows`, `static-linux`, `static-macos`) | 9 | Single-binary static builds across all backends |
-| Deep / Nightly | Sanitizers & Fuzzing (`deep-sanitizers`: TSan, `libFuzzer`, Win/macOS ASan) | 4 | Persistent `libFuzzer` corpora (30s deep / 180s–120s nightly), TSan, ASan+UBSan |
+- Latest verified target: [`lazcpp v1.5.4`](https://github.com/pivcc/lazcpp/releases/tag/v1.5.4) (Release CI [`50963210603`](https://github.com/pivcc/lazcpp/actions/runs/50963210603), 12/12 green, 1 skipped, 22 assets) · `deep` Run [`50965223119`](https://github.com/pivcc/lazcpp-lab/actions/runs/50965223119) **32/32 green**
 
 ## Defects Found
 
