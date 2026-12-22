@@ -1,0 +1,134 @@
+name: Upstream FPC main Verification (PNG/GIF Bounds & Short Reads)
+
+on:
+  push:
+    paths:
+      - 'upstream-repros/fpc-media-bounds/**'
+      - '.github/workflows/upstream-verify-fpc-media.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-fpc-media:
+    name: FPC main PNG & GIF (BEFORE + AFTER)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bootstrap FPC and build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y fpc git make patch
+
+      - name: Clone and build FPC main (BEFORE)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/fpc/source.git /tmp/fpc-main
+          FPC_MAIN_SHA="$(git -C /tmp/fpc-main rev-parse HEAD)"
+          echo "FPC_MAIN_SHA=${FPC_MAIN_SHA}" | tee -a "$GITHUB_ENV"
+          echo "BOOTSTRAP_FPC=$(fpc -iV)" | tee -a "$GITHUB_ENV"
+          echo "=== FPC main ${FPC_MAIN_SHA} | bootstrap $(fpc -iV) ==="
+          make -C /tmp/fpc-main -j"$(nproc)" all PP="$(command -v fpc)"
+          make -C /tmp/fpc-main install INSTALL_PREFIX=/tmp/fpc-inst PP=/tmp/fpc-main/compiler/ppcx64
+          ln -sf /tmp/fpc-inst/lib/fpc/*/ppcx64 /tmp/fpc-inst/bin/ppcx64
+          FPC_NEW_VER="$(/tmp/fpc-inst/bin/ppcx64 -iV)"
+          echo "FPC_NEW_VER=${FPC_NEW_VER}" | tee -a "$GITHUB_ENV"
+          /tmp/fpc-inst/bin/fpcmkcfg -d basepath=/tmp/fpc-inst/lib/fpc/"${FPC_NEW_VER}" -o /tmp/fpc-inst/fpc.cfg
+          echo "Built FPC main ${FPC_NEW_VER} (${FPC_MAIN_SHA})"
+
+      - name: Run BEFORE on stock FPC main
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          mkdir -p /tmp/repro_out
+
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_out -o/tmp/repro_png_before \
+            upstream-repros/fpc-media-bounds/repro_fpc_png.lpr
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_out -o/tmp/repro_gif_before \
+            upstream-repros/fpc-media-bounds/repro_fpc_gif.lpr
+
+          echo "=== BEFORE PNG (FPC main ${FPC_MAIN_SHA}) ==="
+          for M in valid wrap trunc8_clean trunc8_dirty; do
+            echo "--- BEFORE PNG $M ---"
+            set +e
+            timeout 5 /tmp/repro_png_before "$M" 2>&1
+            echo "RC=$?"
+            set -e
+          done
+
+          echo "=== BEFORE GIF (FPC main ${FPC_MAIN_SHA}) ==="
+          for M in 35 30 26 14 4 short_loop; do
+            echo "--- BEFORE GIF $M ---"
+            set +e
+            timeout 3 /tmp/repro_gif_before "$M" 2>&1
+            echo "RC=$? (124=HANG)"
+            set -e
+          done
+
+      - name: Apply patches to FPC main and verify AFTER
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          FCL_IMG="/tmp/fpc-main/packages/fcl-image"
+          UNIT_DST="/tmp/fpc-inst/lib/fpc/${FPC_NEW_VER}/units/x86_64-linux/fcl-image"
+
+          (cd /tmp/fpc-main && patch -p1 < "$GITHUB_WORKSPACE/upstream-repros/fpc-media-bounds/fpc-fpreadpng-bounds.patch")
+          (cd /tmp/fpc-main && patch -p1 < "$GITHUB_WORKSPACE/upstream-repros/fpc-media-bounds/fpc-fpreadgif-short-reads.patch")
+
+          echo "=== Rebuild patched fpreadpng.pp and fpreadgif.pas ==="
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -O2 -gl \
+            -Fu"$FCL_IMG/src" -Fi"$FCL_IMG/src" -FU"$UNIT_DST" \
+            "$FCL_IMG/src/fpreadpng.pp"
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -O2 -gl \
+            -Fu"$FCL_IMG/src" -Fi"$FCL_IMG/src" -FU"$UNIT_DST" \
+            "$FCL_IMG/src/fpreadgif.pas"
+
+          mkdir -p /tmp/repro_after_out
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_after_out -o/tmp/repro_png_after \
+            upstream-repros/fpc-media-bounds/repro_fpc_png.lpr
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_after_out -o/tmp/repro_gif_after \
+            upstream-repros/fpc-media-bounds/repro_fpc_gif.lpr
+
+          echo "=== AFTER PNG (patched FPC main ${FPC_MAIN_SHA}) ==="
+          OUT_PV="$(timeout 5 /tmp/repro_png_after valid 2>&1)"
+          echo "$OUT_PV"
+          grep -q 'px(0,0)=(FFFF,0000,0000)' <<< "$OUT_PV"
+          grep -q 'valid_1x1: OK' <<< "$OUT_PV"
+
+          OUT_PW="$(timeout 5 /tmp/repro_png_after wrap 2>&1)"
+          echo "$OUT_PW"
+          grep -q 'PNGImageException: Scanline length exceeds limit' <<< "$OUT_PW"
+
+          OUT_PT1="$(timeout 5 /tmp/repro_png_after trunc8_clean 2>&1)"
+          OUT_PT2="$(timeout 5 /tmp/repro_png_after trunc8_dirty 2>&1)"
+          echo "$OUT_PT1"
+          echo "$OUT_PT2"
+          grep -q 'PNGImageException: Unexpected end of PNG stream' <<< "$OUT_PT1"
+          grep -q 'PNGImageException: Unexpected end of PNG stream' <<< "$OUT_PT2"
+
+          echo "=== AFTER GIF (patched FPC main ${FPC_MAIN_SHA}) ==="
+          OUT_GV="$(timeout 5 /tmp/repro_gif_after 35 2>&1)"
+          echo "$OUT_GV"
+          grep -q 'px(0,0)=(FFFF,0000,0000)' <<< "$OUT_GV"
+          grep -q 'gif_35b: OK' <<< "$OUT_GV"
+
+          for M in 30 26 14 4; do
+            OUT_G="$(timeout 5 /tmp/repro_gif_after "$M" 2>&1)"
+            echo "$OUT_G"
+            if grep -qiE 'EAccessViolation|SIGSEGV|Wrong signature|Marked memory|[1-9][0-9]* unfreed memory blocks' <<< "$OUT_G"; then
+              echo "FAIL: heap/crash error in AFTER GIF $M"
+              exit 1
+            fi
+          done
+
+          OUT_GS="$(timeout 3 /tmp/repro_gif_after short_loop 2>&1)"
+          echo "$OUT_GS"
+          grep -q 'short_internal_size: DONE' <<< "$OUT_GS"
+          grep -q 'short_skipblock: DONE' <<< "$OUT_GS"
+          echo "ALL_FPC_MEDIA_AFTER_CHECKS=PASS"

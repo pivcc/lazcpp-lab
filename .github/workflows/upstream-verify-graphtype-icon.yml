@@ -1,0 +1,111 @@
+name: Upstream Lazarus main Verification (GraphType Overflow & Icon Bounds)
+
+on:
+  push:
+    paths:
+      - 'upstream-repros/lazarus-graphtype-icon/**'
+      - '.github/workflows/upstream-verify-graphtype-icon.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-graphtype-icon:
+    name: Lazarus main GraphType & Icon (BEFORE + AFTER)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FPC and build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y fpc git make patch
+
+      - name: Clone and build Lazarus main (BEFORE)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/lazarus/lazarus.git /tmp/lazarus-main
+          LAZ_MAIN_SHA="$(git -C /tmp/lazarus-main rev-parse HEAD)"
+          echo "LAZ_MAIN_SHA=${LAZ_MAIN_SHA}" | tee -a "$GITHUB_ENV"
+          echo "FPC_VER=$(fpc -iV)" | tee -a "$GITHUB_ENV"
+          make -C /tmp/lazarus-main lazbuild PP="$(command -v fpc)"
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=nogui /tmp/lazarus-main/lcl/interfaces/lcl.lpk
+
+      - name: Run BEFORE on stock Lazarus main
+        run: |
+          set -euo pipefail
+          LAZ=/tmp/lazarus-main
+          CPU="$(fpc -iTP)"
+          OS="$(fpc -iTO)"
+          UNITS=(-Fu"$LAZ/lcl/units/${CPU}-${OS}" -Fu"$LAZ/lcl/units/${CPU}-${OS}/nogui" -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" -Fu"$LAZ/packager/units/${CPU}-${OS}" -dLCL -dLCLnogui)
+          echo "=== Lazarus main ${LAZ_MAIN_SHA} | FPC ${FPC_VER} ==="
+
+          fpc -Mobjfpc -Sh -gh -Criot -gl "${UNITS[@]}" \
+            upstream-repros/lazarus-graphtype-icon/repro_laz_graphtype.lpr -o/tmp/repro_gt_before
+          fpc -Mobjfpc -Sh -gh -Criot -gl "${UNITS[@]}" \
+            upstream-repros/lazarus-graphtype-icon/repro_laz_icon.lpr -o/tmp/repro_icon_before
+
+          echo "=== BEFORE graphtype ==="
+          set +e
+          timeout 5 /tmp/repro_gt_before 2>&1
+          echo "RC=$?"
+          set -e
+
+          echo "=== BEFORE icon ==="
+          for M in valid trunc4 trunc6 pngsig_eof bad_offset count_max; do
+            echo "--- BEFORE icon $M ---"
+            set +e
+            timeout 5 /tmp/repro_icon_before "$M" 2>&1
+            echo "RC=$?"
+            set -e
+          done
+
+      - name: Apply patches to Lazarus main and verify AFTER
+        run: |
+          set -euo pipefail
+          LAZ=/tmp/lazarus-main
+          CPU="$(fpc -iTP)"
+          OS="$(fpc -iTO)"
+
+          (cd "$LAZ" && patch -p1 < "$GITHUB_WORKSPACE/upstream-repros/lazarus-graphtype-icon/lazarus-graphtype-overflow.patch")
+          (cd "$LAZ" && patch -p1 < "$GITHUB_WORKSPACE/upstream-repros/lazarus-graphtype-icon/lazarus-icon-bounds.patch")
+
+          echo "=== Rebuild patched LazUtils and LCL (nogui) ==="
+          "$LAZ/lazbuild" --lazarusdir="$LAZ" --ws=nogui "$LAZ/components/lazutils/lazutils.lpk"
+          "$LAZ/lazbuild" --lazarusdir="$LAZ" --ws=nogui "$LAZ/lcl/interfaces/lcl.lpk"
+
+          UNITS=(-Fu"$LAZ/lcl/units/${CPU}-${OS}" -Fu"$LAZ/lcl/units/${CPU}-${OS}/nogui" -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" -Fu"$LAZ/packager/units/${CPU}-${OS}" -dLCL -dLCLnogui)
+          fpc -Mobjfpc -Sh -gh -Criot -gl "${UNITS[@]}" \
+            upstream-repros/lazarus-graphtype-icon/repro_laz_graphtype.lpr -o/tmp/repro_gt_after
+          fpc -Mobjfpc -Sh -gh -Criot -gl "${UNITS[@]}" \
+            upstream-repros/lazarus-graphtype-icon/repro_laz_icon.lpr -o/tmp/repro_icon_after
+
+          echo "=== AFTER graphtype ==="
+          OUT_GT="$(timeout 5 /tmp/repro_gt_after 2>&1)"
+          echo "$OUT_GT"
+          grep -q 'valid_2x2: OK DataSize=16' <<< "$OUT_GT"
+          grep -q 'line_08000001: BitsPerLine=4294967328' <<< "$OUT_GT"
+          grep -q 'wrap_qword: EXC EOutOfMemory: Raw image size overflow' <<< "$OUT_GT"
+          if grep -qiE 'EAccessViolation|SIGSEGV|Wrong signature|Marked memory' <<< "$OUT_GT"; then
+            echo "FAIL: heap/crash error in AFTER graphtype"
+            exit 1
+          fi
+
+          echo "=== AFTER icon ==="
+          OUT_IV="$(timeout 5 /tmp/repro_icon_after valid 2>&1)"
+          echo "$OUT_IV"
+          grep -q 'ico_valid_1x1: OK' <<< "$OUT_IV"
+
+          for M in trunc4 trunc6 pngsig_eof bad_offset count_max; do
+            OUT_I="$(timeout 5 /tmp/repro_icon_after "$M" 2>&1)"
+            echo "$OUT_I"
+            grep -q 'EXC EInvalidGraphic:' <<< "$OUT_I"
+            if grep -qiE 'EAccessViolation|SIGSEGV|Wrong signature|Marked memory|[1-9][0-9]* unfreed memory blocks' <<< "$OUT_I"; then
+              echo "FAIL: heap/crash error in AFTER icon $M"
+              exit 1
+            fi
+          done
+          echo "ALL_LAZARUS_GRAPHTYPE_ICON_AFTER_CHECKS=PASS"
