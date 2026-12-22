@@ -612,7 +612,64 @@ LAB_TEST("graphics/v150_hardening_regression", ctx) {
         }
     }
 
-    ctx.noteMetric("bmpNeg=5/5 pnmNeg=4/4 pnmOk=1/1 gifNeg=5/5 gifOk=1/1 endUpdate=2/2 ordBounds=ok dimGuard=ok labelGuard=ok errHook=ok");
+    // LAB-33 (v1.5.4): BMP BI_RLE4/BI_RLE8 heap buffer overflow & infinite loop guard
+    {
+        auto writeRleBmp = [](const std::filesystem::path &path, uint32_t w, uint32_t h,
+                              uint16_t bpp, uint32_t comp, const std::vector<uint8_t> &payload) {
+            const uint32_t hdrSize = 14 + 40;
+            const uint32_t palSize = 8;
+            const uint32_t total = hdrSize + palSize + static_cast<uint32_t>(payload.size());
+            std::vector<uint8_t> d(total, 0);
+            auto put16 = [&](size_t off, uint16_t v) { d[off] = static_cast<uint8_t>(v & 0xFF); d[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFF); };
+            auto put32 = [&](size_t off, uint32_t v) {
+                d[off] = static_cast<uint8_t>(v & 0xFF); d[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+                d[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFF); d[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFF);
+            };
+            d[0] = 'B'; d[1] = 'M';
+            put32(2, total); put32(10, hdrSize + palSize);
+            put32(14, 40); put32(18, w); put32(22, h);
+            put16(26, 1); put16(28, bpp); put32(30, comp);
+            put32(34, static_cast<uint32_t>(payload.size()));
+            put32(46, 2);
+            d[hdrSize + 6] = 255;
+            for (size_t i = 0; i < payload.size(); ++i) d[hdrSize + palSize + i] = payload[i];
+            std::ofstream f(path, std::ios::binary | std::ios::trunc);
+            f.write(reinterpret_cast<const char *>(d.data()), static_cast<std::streamsize>(d.size()));
+            return f.good();
+        };
+        const auto pR8Oob    = tmpDir.child("rle8_oob.bmp");
+        const auto pR8Unterm = tmpDir.child("rle8_unterm.bmp");
+        const auto pR4Oob    = tmpDir.child("rle4_oob.bmp");
+        const auto pR4OddOob = tmpDir.child("rle4_odd_oob.bmp");
+        const auto pR8Short  = tmpDir.child("rle8_short.bmp");
+        const auto pR4Short  = tmpDir.child("rle4_short.bmp");
+        const auto pR8Early  = tmpDir.child("rle8_early_eob.bmp");
+        const auto pR8Delta  = tmpDir.child("rle8_delta.bmp");
+        const auto pR8Ok     = tmpDir.child("rle8_ok.bmp");
+        const auto pR4Ok     = tmpDir.child("rle4_ok.bmp");
+        LAB_CHECK(ctx, writeRleBmp(pR8Oob,    2, 1, 8, 1, {0xFF,0x41,0x00,0x01}), "write rle8_oob.bmp");
+        LAB_CHECK(ctx, writeRleBmp(pR8Unterm, 2, 1, 8, 1, {0xFF,0x41}), "write rle8_unterm.bmp");
+        LAB_CHECK(ctx, writeRleBmp(pR4Oob,    2, 1, 4, 2, {0xFF,0x41,0x00,0x01}), "write rle4_oob.bmp");
+        LAB_CHECK(ctx, writeRleBmp(pR4OddOob, 2, 1, 4, 2, {0x03,0x10,0x00,0x0F,0x11,0x11,0x11,0x11,0x11,0x11,0x11,0x11,0x00,0x01}), "write rle4_odd_oob.bmp");
+        LAB_CHECK(ctx, writeRleBmp(pR8Short,  4, 1, 8, 1, {0x00,0x04,0x01,0x02}), "write rle8_short.bmp");
+        LAB_CHECK(ctx, writeRleBmp(pR4Short,  8, 1, 4, 2, {0x00,0x06,0x12}), "write rle4_short.bmp");
+        LAB_CHECK(ctx, writeRleBmp(pR8Early,  4, 2, 8, 1, {0x04,0x01,0x00,0x01}), "write rle8_early_eob.bmp");
+        LAB_CHECK(ctx, writeRleBmp(pR8Delta,  4, 2, 8, 1, {0x00,0x02,0x01,0x01,0x00,0x01}), "write rle8_delta.bmp");
+        LAB_CHECK(ctx, writeRleBmp(pR8Ok,     4, 2, 8, 1, {0x04,0x01,0x00,0x00,0x00,0x03,0x01,0x00,0x01,0x00,0x01,0x00,0x00,0x01}), "write rle8_ok.bmp");
+        LAB_CHECK(ctx, writeRleBmp(pR4Ok,     4, 2, 4, 2, {0x03,0x10,0x01,0x00,0x00,0x00,0x01,0x10,0x00,0x03,0x01,0x00,0x00,0x01}), "write rle4_ok.bmp");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pR8Oob).c_str())    == LAZ_ERR_INVALID, "LAB-33 rle8_oob.bmp must return LAZ_ERR_INVALID");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pR8Unterm).c_str()) == LAZ_ERR_INVALID, "LAB-33 rle8_unterm.bmp must return LAZ_ERR_INVALID");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pR4Oob).c_str())    == LAZ_ERR_INVALID, "LAB-33 rle4_oob.bmp must return LAZ_ERR_INVALID");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pR4OddOob).c_str()) == LAZ_ERR_INVALID, "LAB-33 rle4_odd_oob.bmp must return LAZ_ERR_INVALID");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pR8Short).c_str())  == LAZ_ERR_INVALID, "LAB-33 rle8_short.bmp must return LAZ_ERR_INVALID");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pR4Short).c_str())  == LAZ_ERR_INVALID, "LAB-33 rle4_short.bmp must return LAZ_ERR_INVALID");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pR8Early).c_str())  == LAZ_ERR_INVALID, "LAB-33 rle8_early_eob.bmp must return LAZ_ERR_INVALID");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pR8Delta).c_str())  == LAZ_ERR_INVALID, "LAB-33 rle8_delta.bmp must return LAZ_ERR_INVALID");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pR8Ok).c_str())     == LAZ_OK,          "LAB-33 rle8_ok.bmp must return LAZ_OK");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, lab::toUtf8(pR4Ok).c_str())     == LAZ_OK,          "LAB-33 rle4_ok.bmp must return LAZ_OK");
+    }
+
+    ctx.noteMetric("bmpNeg=5/5 pnmNeg=4/4 pnmOk=1/1 gifNeg=5/5 gifOk=1/1 rleNeg=8/8 rleOk=2/2 endUpdate=2/2 ordBounds=ok dimGuard=ok labelGuard=ok errHook=ok");
     form->hide();
     ctx.clearForensics();
 }
