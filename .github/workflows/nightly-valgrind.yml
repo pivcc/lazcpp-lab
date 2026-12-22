@@ -1,0 +1,74 @@
+name: Nightly Valgrind Smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      lazcpp_tag:
+        description: "lazcpp release tag to test"
+        required: false
+        type: string
+        default: ""
+  schedule:
+    - cron: "30 4 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-valgrind-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DEFAULT_LAZCPP_TAG: "v1.5.4"
+
+jobs:
+  valgrind-memcheck:
+    name: Valgrind Memcheck (${{ matrix.label }})
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: qt5
+            asset: linux-x64-qt5.tar.gz
+            extra_pkgs: libqt5pas1
+          - label: gtk3
+            asset: linux-x64-gtk3.tar.gz
+            extra_pkgs: libgtk-3-0 libglib2.0-0 libharfbuzz-gobject0 fonts-wqy-zenhei
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download lazcpp SDK (${{ matrix.label }})
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: ${{ matrix.asset }}
+          dest: sdk
+
+      - name: Install Valgrind and display dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake valgrind xvfb libx11-dev libxtst-dev xauth imagemagick ${{ matrix.extra_pkgs }}
+
+      - name: Build lazcpp_lab (RelWithDebInfo)
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-vg -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$PWD/sdk"
+          cmake --build build-vg --target lazcpp_lab
+
+      - name: Run Valgrind memcheck smoke
+        run: |
+          set -euo pipefail
+          env -u WAYLAND_DISPLAY GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb \
+            xvfb-run -a -s "-screen 0 1280x800x24" \
+            valgrind --tool=memcheck \
+              --leak-check=no \
+              --errors-for-leak-kinds=none \
+              --track-origins=yes \
+              --error-exitcode=42 \
+              --num-callers=24 \
+              ./build-vg/lazcpp_lab --filter "contracts/*,lifecycle/*,lfm/*,graphics/*"

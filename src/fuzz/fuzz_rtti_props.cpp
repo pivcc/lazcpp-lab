@@ -1,30 +1,247 @@
 // Local extreme fuzz target: coverage-guided libFuzzer for universal RTTI property engine & method dispatch.
-// Exercises real exported RTTI property paths across complex LCL widgets (incl. TSynEdit/TChart/TLazLedGauge if present).
+// Dynamically discovers all registered LCL classes and published properties via laz_export_rtti_json(),
+// with cross-widget property writes, method dispatch, and periodic destroy/re-create chaos.
 
 #include "lazcpp.hpp"
 
-#include <cmath>
+#include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
+
+struct RttiPropInfo {
+    std::string name;
+    std::string kind;
+    std::vector<std::string> enums;
+};
+
+struct RttiClassInfo {
+    std::string name;
+    bool isControl = false;
+    std::vector<RttiPropInfo> props;
+};
 
 struct WidgetRec {
     LazHandle h = nullptr;
     std::string cls;
+    std::vector<RttiPropInfo> props;
 };
+
+std::string asciiLower(const std::string &in) {
+    std::string out = in;
+    for (char &ch : out) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
+
+// Minimal zero-dependency parser for laz_export_rtti_json()
+struct JsonCursor {
+    const std::string &s;
+    size_t pos = 0;
+
+    void skipWs() {
+        while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n' || s[pos] == '\r')) ++pos;
+    }
+    bool consume(char c) {
+        skipWs();
+        if (pos < s.size() && s[pos] == c) { ++pos; return true; }
+        return false;
+    }
+    bool parseString(std::string &out) {
+        skipWs();
+        if (pos >= s.size() || s[pos] != '"') return false;
+        ++pos;
+        out.clear();
+        while (pos < s.size()) {
+            char c = s[pos++];
+            if (c == '"') return true;
+            if (c == '\\' && pos < s.size()) {
+                char e = s[pos++];
+                switch (e) {
+                    case '"': out.push_back('"'); break;
+                    case '\\': out.push_back('\\'); break;
+                    case 'n': out.push_back('\n'); break;
+                    case 'r': out.push_back('\r'); break;
+                    case 't': out.push_back('\t'); break;
+                    default: out.push_back(e); break;
+                }
+            } else {
+                out.push_back(c);
+            }
+        }
+        return false;
+    }
+    bool parseBool(bool &out) {
+        skipWs();
+        if (s.compare(pos, 4, "true") == 0) { pos += 4; out = true; return true; }
+        if (s.compare(pos, 5, "false") == 0) { pos += 5; out = false; return true; }
+        return false;
+    }
+    void skipValue() {
+        skipWs();
+        if (pos >= s.size()) return;
+        char c = s[pos];
+        if (c == '"') {
+            std::string tmp;
+            parseString(tmp);
+        } else if (c == '{') {
+            ++pos;
+            while (pos < s.size() && !consume('}')) {
+                size_t before = pos;
+                std::string k;
+                if (!parseString(k)) break;
+                consume(':');
+                skipValue();
+                consume(',');
+                if (pos == before) break;
+            }
+        } else if (c == '[') {
+            ++pos;
+            while (pos < s.size() && !consume(']')) {
+                size_t before = pos;
+                skipValue();
+                consume(',');
+                if (pos == before) break;
+            }
+        } else {
+            while (pos < s.size() && s[pos] != ',' && s[pos] != '}' && s[pos] != ']' &&
+                   s[pos] != ' ' && s[pos] != '\t' && s[pos] != '\n' && s[pos] != '\r') {
+                ++pos;
+            }
+        }
+    }
+};
+
+std::vector<RttiClassInfo> parseRttiJson(const char *raw) {
+    std::vector<RttiClassInfo> classes;
+    if (!raw || !*raw) return classes;
+    std::string json(raw);
+    JsonCursor cur{json, 0};
+    if (!cur.consume('{')) return classes;
+    while (cur.pos < json.size() && !cur.consume('}')) {
+        size_t before = cur.pos;
+        std::string key;
+        if (!cur.parseString(key)) break;
+        cur.consume(':');
+        if (key == "classes" && cur.consume('[')) {
+            while (cur.pos < json.size() && !cur.consume(']')) {
+                size_t cb = cur.pos;
+                if (!cur.consume('{')) break;
+                RttiClassInfo rc;
+                while (cur.pos < json.size() && !cur.consume('}')) {
+                    size_t fb = cur.pos;
+                    std::string ck;
+                    if (!cur.parseString(ck)) break;
+                    cur.consume(':');
+                    if (ck == "name") cur.parseString(rc.name);
+                    else if (ck == "is_control") {
+                        if (!cur.parseBool(rc.isControl)) cur.skipValue();
+                    }
+                    else if (ck == "props" && cur.consume('[')) {
+                        while (cur.pos < json.size() && !cur.consume(']')) {
+                            size_t pb = cur.pos;
+                            if (!cur.consume('{')) break;
+                            RttiPropInfo rp;
+                            while (cur.pos < json.size() && !cur.consume('}')) {
+                                size_t pfb = cur.pos;
+                                std::string pk;
+                                if (!cur.parseString(pk)) break;
+                                cur.consume(':');
+                                if (pk == "name") cur.parseString(rp.name);
+                                else if (pk == "kind") cur.parseString(rp.kind);
+                                else if (pk == "enums" && cur.consume('[')) {
+                                    while (cur.pos < json.size() && !cur.consume(']')) {
+                                        std::string ev;
+                                        if (!cur.parseString(ev)) break;
+                                        rp.enums.push_back(std::move(ev));
+                                        cur.consume(',');
+                                    }
+                                } else {
+                                    cur.skipValue();
+                                }
+                                cur.consume(',');
+                                if (cur.pos == pfb) break;
+                            }
+                            if (!rp.name.empty() && rp.kind != "event") rc.props.push_back(std::move(rp));
+                            cur.consume(',');
+                            if (cur.pos == pb) break;
+                        }
+                    } else {
+                        cur.skipValue();
+                    }
+                    cur.consume(',');
+                    if (cur.pos == fb) break;
+                }
+                if (!rc.name.empty()) classes.push_back(std::move(rc));
+                cur.consume(',');
+                if (cur.pos == cb) break;
+            }
+        } else {
+            cur.skipValue();
+        }
+        cur.consume(',');
+        if (cur.pos == before) break;
+    }
+    return classes;
+}
+
+bool isUnsafeClass(const std::string &cls) {
+    // Skip classes owned internally by another control or that trigger blocking OS print dialogs
+    return cls == "TPairSplitterSide" ||
+           cls == "TPrinterSetupDialog" ||
+           cls == "TPrintDialog" ||
+           cls == "TPageSetupDialog";
+}
+
+bool isUnsafeProp(const std::string &prop) {
+    // Case-insensitive skip list for properties that block modally, mutate ownership graphs, or scan OS filesystems
+    static const std::set<std::string> kSkipAnySeg = {
+        "modalresult", "root", "directory", "filename",
+        "inifilename", "jsonfilename", "initialdir", "activecontrol",
+        "defaultmonitor", "sessionproperties", "storedvalues",
+        "handle", "ownerdata"
+    };
+    static const std::set<std::string> kSkipRootOnly = {
+        "name", "parent", "owner", "menu", "popupmenu", "action", "actionlink"
+    };
+    const std::string low = asciiLower(prop);
+    size_t start = 0;
+    size_t segIdx = 0;
+    while (start <= low.size()) {
+        const size_t dot = low.find('.', start);
+        const std::string seg = (dot == std::string::npos) ? low.substr(start) : low.substr(start, dot - start);
+        if (kSkipAnySeg.count(seg) > 0) return true;
+        if (segIdx == 0 && kSkipRootOnly.count(seg) > 0) return true;
+        if (dot == std::string::npos) break;
+        start = dot + 1;
+        ++segIdx;
+    }
+    return false;
+}
 
 struct FuzzRttiState {
     std::unique_ptr<laz::Runtime> rt;
     laz::Owned<laz::Form> form;
+    std::vector<RttiClassInfo> classCatalog;
     std::vector<WidgetRec> widgets;
     std::vector<std::string> propPool;
+    std::filesystem::path tmpDir;
     uint64_t iter = 0;
 };
 
@@ -33,23 +250,92 @@ FuzzRttiState &state() {
     return s;
 }
 
+void cleanupTmpDir() {
+    std::error_code ec;
+    const auto &dir = state().tmpDir;
+    if (!dir.empty()) {
+        std::filesystem::remove_all(dir, ec);
+    }
+}
+
+void sanitizeWidget(const RttiClassInfo &ci, LazHandle h, const std::filesystem::path &tmpDir) {
+    std::string dir = tmpDir.string();
+    if (ci.name == "TShellTreeView" || ci.name == "TShellListView") {
+        LAZ_INVOKE(laz_prop_set_str, h, "Root", dir.c_str());
+    } else if (ci.name == "TFileListBox") {
+        LAZ_INVOKE(laz_prop_set_str, h, "Directory", dir.c_str());
+    } else if (ci.name == "TIniPropStorage") {
+        std::string f = (tmpDir / "rtti.ini").string();
+        LAZ_INVOKE(laz_prop_set_str, h, "IniFileName", f.c_str());
+    } else if (ci.name == "TXMLPropStorage") {
+        std::string f = (tmpDir / "rtti.xml").string();
+        LAZ_INVOKE(laz_prop_set_str, h, "FileName", f.c_str());
+    } else if (ci.name == "TJSONPropStorage") {
+        std::string f = (tmpDir / "rtti.json").string();
+        LAZ_INVOKE(laz_prop_set_str, h, "JSONFileName", f.c_str());
+    } else if (ci.name == "TTimer" || ci.name == "TIdleTimer") {
+        LAZ_INVOKE(laz_prop_set_int, h, "Enabled", 0);
+    } else if (ci.name == "TTrayIcon") {
+        LAZ_INVOKE(laz_prop_set_int, h, "Visible", 0);
+    }
+}
+
 void buildWidgets(FuzzRttiState &s) {
     s.widgets.clear();
     s.form = laz::Form::createStandalone();
     s.form->bounds(20, 20, 480, 320);
+    LazHandle owner = s.form->raw();
 
-    static const char *kClasses[] = {
-        "TButton", "TEdit", "TMemo", "TLabel", "TCheckBox", "TListBox", "TComboBox",
-        "TPanel", "TScrollBox", "TSplitter", "TProgressBar", "TTrackBar", "TStringGrid",
-        "TTreeView", "TListView", "TSpinEdit", "TFloatSpinEdit", "TPageControl",
-        "TDateTimePicker", "TCalendar", "TMaskEdit", "TSynEdit", "TChart", "TLazLedGauge"
-    };
-    s.widgets.push_back({s.form->raw(), "TForm"});
-    for (const char *cls : kClasses) {
-        LazHandle h = LAZ_INVOKE(laz_create_control, cls, s.form->raw(), s.form->raw());
+    // Always keep TForm at index 0 for corpus stability
+    std::vector<RttiPropInfo> formProps;
+    for (const auto &ci : s.classCatalog) {
+        if (ci.name == "TForm") {
+            formProps = ci.props;
+            break;
+        }
+    }
+    s.widgets.push_back({owner, "TForm", std::move(formProps)});
+
+    LazHandle pcHost = nullptr;
+    LazHandle nbHost = nullptr;
+    LazHandle tbHost = nullptr;
+    LazHandle mmHost = nullptr;
+    LazHandle alHost = nullptr;
+
+    for (const auto &ci : s.classCatalog) {
+        if (ci.name == "TForm" || isUnsafeClass(ci.name)) continue;
+        LazHandle h = nullptr;
+        if (ci.name == "TTabSheet") {
+            if (!pcHost) {
+                pcHost = LAZ_INVOKE(laz_create_control, "TPageControl", owner, owner);
+                if (pcHost) LAZ_INVOKE(laz_set_bounds, pcHost, 8, 8, 180, 90);
+            }
+            if (pcHost) h = LAZ_INVOKE(laz_pc_add_tab, pcHost, "Tab");
+        } else if (ci.name == "TPage") {
+            if (!nbHost) {
+                nbHost = LAZ_INVOKE(laz_create_control, "TNotebook", owner, owner);
+                if (nbHost) LAZ_INVOKE(laz_set_bounds, nbHost, 8, 8, 180, 90);
+            }
+            if (nbHost) h = LAZ_INVOKE(laz_create_control, "TPage", owner, nbHost);
+        } else if (ci.name == "TToolButton") {
+            if (!tbHost) tbHost = LAZ_INVOKE(laz_create_control, "TToolBar", owner, owner);
+            if (tbHost) h = LAZ_INVOKE(laz_toolbar_add_button, tbHost, "Btn", 0);
+        } else if (ci.name == "TMenuItem") {
+            if (!mmHost) mmHost = LAZ_INVOKE(laz_create, "TMainMenu", owner);
+            if (mmHost) h = LAZ_INVOKE(laz_menu_add_item, mmHost, "Item");
+        } else if (ci.name == "TAction") {
+            if (!alHost) alHost = LAZ_INVOKE(laz_create, "TActionList", owner);
+            h = LAZ_INVOKE(laz_create, "TAction", alHost ? alHost : owner);
+        } else if (ci.isControl) {
+            h = LAZ_INVOKE(laz_create_control, ci.name.c_str(), owner, owner);
+            if (h) LAZ_INVOKE(laz_set_bounds, h, 8, 8, 180, 90);
+        } else {
+            h = LAZ_INVOKE(laz_create, ci.name.c_str(), owner);
+        }
+
         if (h) {
-            LAZ_INVOKE(laz_set_bounds, h, 8, 8, 180, 90);
-            s.widgets.push_back({h, cls});
+            sanitizeWidget(ci, h, s.tmpDir);
+            s.widgets.push_back({h, ci.name, ci.props});
         }
     }
 }
@@ -59,21 +345,74 @@ void ensureInit() {
     if (!s.rt) {
         s.rt.reset(new laz::Runtime());
         laz::Application::instance().title("lazcpp_fuzz_rtti").initialize();
-        s.propPool = {
-            "Caption", "Text", "Name", "Hint", "Width", "Height", "Left", "Top",
+
+        std::error_code ec;
+        std::filesystem::path base = "/dev/shm";
+        if (!std::filesystem::is_directory(base, ec)) {
+            base = std::filesystem::temp_directory_path(ec);
+        }
+#ifdef _WIN32
+        const unsigned long pid = static_cast<unsigned long>(_getpid());
+#else
+        const unsigned long pid = static_cast<unsigned long>(getpid());
+#endif
+        s.tmpDir = base / ("laz_fuzz_rtti_" + std::to_string(pid) + "_" +
+                           std::to_string(reinterpret_cast<uintptr_t>(&s)));
+        std::filesystem::create_directories(s.tmpDir, ec);
+        std::atexit(cleanupTmpDir);
+
+        // Dynamically load full registered class/property catalog from laz_export_rtti_json()
+        const char *rttiJson = LAZ_INVOKE0(laz_export_rtti_json);
+        s.classCatalog = parseRttiJson(rttiJson);
+
+        // Build global deduplicated property pool (nested sub-props + all exported props + edge probes)
+        std::set<std::string> seen;
+        auto addProp = [&](const std::string &p) {
+            if (seen.insert(p).second) s.propPool.push_back(p);
+        };
+        static const char *kSeedProps[] = {
+            "Caption", "Text", "Hint", "Width", "Height", "Left", "Top",
             "ClientWidth", "ClientHeight", "Color", "Visible", "Enabled", "TabOrder",
             "TabStop", "Align", "BorderStyle", "ScrollBars", "WordWrap", "ReadOnly",
             "MaxLength", "PasswordChar", "CharCase", "BiDiMode", "Font.Size", "Font.Name",
-            "Font.Color", "Constraints.MinWidth", "Constraints.MaxWidth",
+            "Font.Color", "Font.Style", "Constraints.MinWidth", "Constraints.MaxWidth",
             "Constraints.MinHeight", "Constraints.MaxHeight", "BorderSpacing.Around",
-            "ColCount", "RowCount", "FixedCols", "FixedRows", "DefaultColWidth",
-            "DefaultRowHeight", "Position", "Min", "Max", "Value", "Increment",
-            "ViewStyle", "MultiSelect", "ItemIndex", "DropDownCount", "Sorted",
+            "ColCount", "RowCount", "FixedCols", "FixedRows", "Position", "Min", "Max",
+            "Value", "Increment", "ViewStyle", "MultiSelect", "ItemIndex", "Sorted",
             "Cursor", "Tag", "AlphaBlend", "AlphaBlendValue", "WindowState",
             "KeyPreview", "ShowHint", "ParentFont", "ParentColor", "DoubleBuffered",
-            "Anchors", "Font.Style", "BorderIcons", "Options", "Title", "SeriesCount",
-            "NonExistentProp", "Font.NonExistent", "a.b.c.d.e", "", "Caption\0Hidden"
+            "Anchors", "BorderIcons", "Options", "Title", "SeriesCount"
         };
+        for (const char *p : kSeedProps) addProp(p);
+
+        for (const auto &ci : s.classCatalog) {
+            if (isUnsafeClass(ci.name)) continue;
+            for (const auto &rp : ci.props) {
+                if (!isUnsafeProp(rp.name)) addProp(rp.name);
+            }
+        }
+        // Negative / malformed property path probes
+        addProp("NonExistentProp");
+        addProp("Font.NonExistent");
+        addProp("a.b.c.d.e");
+        addProp("");
+
+        // Fallback if runtime exported no classes
+        if (s.classCatalog.empty()) {
+            static const char *kFallback[] = {
+                "TButton", "TEdit", "TMemo", "TLabel", "TCheckBox", "TListBox", "TComboBox",
+                "TPanel", "TScrollBox", "TSplitter", "TProgressBar", "TTrackBar", "TStringGrid",
+                "TTreeView", "TListView", "TSpinEdit", "TFloatSpinEdit", "TPageControl",
+                "TDateTimePicker", "TCalendar", "TMaskEdit", "TSynEdit", "TChart", "TLazLedGauge"
+            };
+            for (const char *cls : kFallback) {
+                RttiClassInfo ci;
+                ci.name = cls;
+                ci.isControl = true;
+                s.classCatalog.push_back(std::move(ci));
+            }
+        }
+
         buildWidgets(s);
     }
 }
@@ -117,7 +456,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     }
 
     auto &s = state();
-    if (s.widgets.empty()) return 0;
+    if (s.widgets.empty() || s.propPool.empty()) return 0;
 
     const int64_t cbBefore = laz::Runtime::activeCallbackCount();
     LAZ_INVOKE0(laz_clear_error);
@@ -131,14 +470,43 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         uint8_t argByte = data[pos++];
 
         auto &w = s.widgets[wIdx % s.widgets.size()];
-        const char *prop = s.propPool[pIdx % s.propPool.size()].c_str();
-        // Occasionally use raw fuzzed property path
+        const char *prop = nullptr;
+        const RttiPropInfo *ownedProp = nullptr;
         std::string rawProp;
+
         if ((op & 0x80u) != 0 && pos < size) {
+            // Raw fuzzed property path
             size_t n = std::min<size_t>(argByte % 32, size - pos);
             rawProp.assign(reinterpret_cast<const char *>(data + pos), n);
             pos += n;
             prop = rawProp.c_str();
+        } else if ((op & 0x40u) != 0 && !w.props.empty()) {
+            // Widget-owned property (high hit rate across all 3,390+ exported properties)
+            const auto &rp = w.props[pIdx % w.props.size()];
+            if (!isUnsafeProp(rp.name)) {
+                ownedProp = &rp;
+                prop = rp.name.c_str();
+            } else {
+                prop = s.propPool[pIdx % s.propPool.size()].c_str();
+            }
+        } else {
+            // Cross-widget property pool probe (catches type/class dispatch assumptions)
+            prop = s.propPool[pIdx % s.propPool.size()].c_str();
+        }
+
+        // Enforce case-insensitive safety guards across all modes (including raw fuzzed paths)
+        const std::string propLow = asciiLower(prop);
+        if (isUnsafeProp(prop)) {
+            ++ops;
+            continue;
+        }
+        if ((w.cls == "TTimer" || w.cls == "TIdleTimer") && propLow == "enabled") {
+            ++ops;
+            continue;
+        }
+        if (w.cls == "TTrayIcon" && propLow == "visible") {
+            ++ops;
+            continue;
         }
 
         switch (op & 0x0Fu) {
@@ -175,10 +543,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                 break;
             }
             case 4: {
-                size_t avail = std::min<size_t>(argByte % 64, size - pos);
-                std::string str = decodeStr(data + pos, avail, argByte);
-                pos += avail;
-                (void)LAZ_INVOKE(laz_prop_set_str, w.h, prop, str.c_str());
+                if (ownedProp && !ownedProp->enums.empty() && (argByte & 1) == 0) {
+                    const std::string &ev = ownedProp->enums[(argByte >> 1) % ownedProp->enums.size()];
+                    (void)LAZ_INVOKE(laz_prop_set_str, w.h, prop, ev.c_str());
+                } else {
+                    const uint8_t strMode = (ownedProp && !ownedProp->enums.empty())
+                                                ? static_cast<uint8_t>(argByte >> 1)
+                                                : argByte;
+                    size_t avail = std::min<size_t>(argByte % 64, size - pos);
+                    std::string str = decodeStr(data + pos, avail, strMode);
+                    pos += avail;
+                    (void)LAZ_INVOKE(laz_prop_set_str, w.h, prop, str.c_str());
+                }
                 break;
             }
             case 5: {
@@ -198,8 +574,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                     static const int32_t kCoords[] = {0, 1, -1, -32000, 100, 2000, 16384, -50};
                     int32_t l = kCoords[argByte & 7];
                     int32_t t = kCoords[(argByte >> 3) & 7];
-                    int32_t wd = kCoords[(wIdx) & 7];
-                    int32_t ht = kCoords[(pIdx) & 7];
+                    int32_t wd = kCoords[wIdx & 7];
+                    int32_t ht = kCoords[pIdx & 7];
                     LAZ_INVOKE(laz_set_bounds, w.h, l, t, wd, ht);
                 }
                 break;
@@ -214,12 +590,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                     "Invalidate", "Refresh", "BeginUpdate", "EndUpdate", "NoSuchMethod"
                 };
                 const char *m = kMethods[argByte % 10];
-                // Skip BeginUpdate without EndUpdate to avoid wedging widget state
                 if (std::strcmp(m, "BeginUpdate") == 0) {
                     (void)LAZ_INVOKE(laz_call_method, w.h, "BeginUpdate", nullptr, 0, &ret);
                     (void)LAZ_INVOKE(laz_call_method, w.h, "EndUpdate", nullptr, 0, &ret);
                 } else {
-                    (void)LAZ_INVOKE(laz_call_method, w.h, m, (argByte & 1) ? &arg : nullptr, (argByte & 1) ? 1 : 0, &ret);
+                    const bool passArg = ((argByte >> 4) & 1) != 0;
+                    (void)LAZ_INVOKE(laz_call_method, w.h, m, passArg ? &arg : nullptr, passArg ? 1 : 0, &ret);
                 }
                 break;
             }
@@ -258,12 +634,38 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                 }
                 break;
             }
-            default: {
+            case 12: {
                 if (w.cls == "TPageControl") {
                     if (LAZ_INVOKE(laz_pc_page_count, w.h) < 5) {
                         (void)LAZ_INVOKE(laz_pc_add_tab, w.h, "Tab");
                     }
                     LAZ_INVOKE(laz_pc_set_active_index, w.h, static_cast<int8_t>(argByte));
+                }
+                break;
+            }
+            case 13: { // Safe cross-widget object property write test
+                if (propLow == "font") {
+                    auto &src = s.widgets[argByte % s.widgets.size()];
+                    LazHandle objVal = LAZ_INVOKE(laz_prop_get_obj, src.h, "Font");
+                    if (objVal) {
+                        (void)LAZ_INVOKE(laz_prop_set_obj, w.h, prop, objVal);
+                    }
+                }
+                break;
+            }
+            default: {
+                // Safe destroy/recreate chaos on a single ephemeral control
+                if (wIdx % 2 == 0) {
+                    const auto &ci = s.classCatalog[argByte % s.classCatalog.size()];
+                    if (ci.isControl && ci.name != "TForm" && !isUnsafeClass(ci.name) &&
+                        ci.name != "TTabSheet" && ci.name != "TPage" && ci.name != "TToolButton") {
+                        LazHandle tmp = LAZ_INVOKE(laz_create_control, ci.name.c_str(), s.form->raw(), s.form->raw());
+                        if (tmp) {
+                            sanitizeWidget(ci, tmp, s.tmpDir);
+                            LAZ_INVOKE(laz_set_bounds, tmp, 0, 0, 64, 32);
+                            LAZ_INVOKE(laz_free, tmp);
+                        }
+                    }
                 }
                 break;
             }
