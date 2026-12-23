@@ -2,8 +2,13 @@
 #include "core/LabDriver.hpp"
 
 #include <atomic>
+#include <cfloat>
 #include <climits>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -242,4 +247,175 @@ LAB_TEST("abi/worker_thread_run_on_ui", ctx) {
     LAB_CHECK(ctx, sum.load() == 3110, "worker-thread runOnUI return value mismatch: " + std::to_string(sum.load()));
     LAB_CHECK(ctx, exCaught.load() == kWorkers, "worker-thread runOnUI exception propagation failed");
     LAB_CHECK(ctx, wrongThread.load() == 0, "runOnUI callback executed off UI thread");
+}
+
+LAB_TEST("abi/param_edges", ctx) {
+    auto form = laz::Form::createStandalone();
+    form->name("AbiParamEdgeForm").setStr("Position", "poDesigned").bounds(40, 40, 320, 200);
+    auto btn = form->add<laz::Button>("EdgeBtn").bounds(10, 10, 100, 28);
+    auto ed = form->add<laz::Edit>("").bounds(10, 46, 180, 26);
+    LazHandle img = LAZ_INVOKE(laz_create_control, "TImage", form->raw(), form->raw());
+    LAB_CHECK(ctx, img != nullptr, "create TImage for param edges");
+    form->show();
+    lab::LabDriver::yield(2, 2);
+
+    // 1. Float extremes (NaN, +/-Inf, -0.0, DBL_MAX, tiny normal)
+    int floatOkOnNonFinite = 0;
+    LazHandle fse = LAZ_INVOKE(laz_create_control, "TFloatSpinEdit", form->raw(), form->raw());
+    if (fse) {
+        const double floatEdges[] = {
+            std::numeric_limits<double>::quiet_NaN(),
+            std::numeric_limits<double>::infinity(),
+            -std::numeric_limits<double>::infinity(),
+            -0.0,
+            DBL_MAX,
+            -DBL_MAX,
+            1e308,
+            1e-308,
+        };
+        for (double v : floatEdges) {
+            ctx.runtime().clearError();
+            int32_t rc = LAZ_INVOKE(laz_prop_set_float, fse, "Value", v);
+            if (rc == LAZ_OK && !std::isfinite(v)) {
+                ++floatOkOnNonFinite;
+            }
+            double back = 0.0;
+            (void)LAZ_INVOKE(laz_prop_get_float, fse, "Value", &back);
+            ctx.runtime().clearError();
+        }
+        // Float set on integer property must not crash
+        (void)LAZ_INVOKE(laz_prop_set_float, btn.raw(), "Width", std::numeric_limits<double>::quiet_NaN());
+        (void)LAZ_INVOKE(laz_prop_set_float, btn.raw(), "Width", std::numeric_limits<double>::infinity());
+        // Recovery check
+        ctx.runtime().clearError();
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_float, fse, "Value", 3.25) == LAZ_OK, "FloatSpinEdit recovery set");
+        double recovered = 0.0;
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_get_float, fse, "Value", &recovered) == LAZ_OK &&
+                       std::fabs(recovered - 3.25) < 1e-6, "FloatSpinEdit recovery get");
+    } else {
+        ctx.runtime().clearError();
+    }
+
+    // Gate v1.5.7 hardening assertions so CI stays green on older default tags (e.g. v1.5.4/v1.5.6).
+    auto hasVersionAtLeast = [](int wantMaj, int wantMin, int wantPat) -> bool {
+        const LazAbiInfo *info = LAZ_INVOKE(laz_get_abi_info);
+        if (!info || !info->version_str) return false;
+        int maj = 0, min = 0, pat = 0;
+        if (std::sscanf(info->version_str, "lazcpp %d.%d.%d", &maj, &min, &pat) < 2 &&
+            std::sscanf(info->version_str, "%d.%d.%d", &maj, &min, &pat) < 2) {
+            return false;
+        }
+        if (maj != wantMaj) return maj > wantMaj;
+        if (min != wantMin) return min > wantMin;
+        return pat >= wantPat;
+    };
+    const bool hasV157 = hasVersionAtLeast(1, 5, 7);
+
+    // 2. Buffer / length / dimension extremes (using a real TCanvas, not TForm)
+    uint8_t tinyPx[16] = {};
+    LazHandle realCanvas = LAZ_INVOKE(laz_prop_get_obj, form->raw(), "Canvas");
+    LAB_CHECK(ctx, realCanvas != nullptr, "form Canvas handle");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, form->raw(), 0, 0, 4, 4, tinyPx, 16) == LAZ_ERR_INVALID, "blit wrong class");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 4, 4, nullptr, 16) == LAZ_ERR_INVALID, "blit null buf");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 0, 4, tinyPx, 16) == LAZ_ERR_INVALID, "blit w=0");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, -1, 4, tinyPx, 16) == LAZ_ERR_INVALID, "blit w=-1");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, INT_MIN, 4, tinyPx, 16) == LAZ_ERR_INVALID, "blit w=INT_MIN");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 4, 0, tinyPx, 16) == LAZ_ERR_INVALID, "blit h=0");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 4, -1, tinyPx, 16) == LAZ_ERR_INVALID, "blit h=-1");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 4, INT_MIN, tinyPx, 16) == LAZ_ERR_INVALID, "blit h=INT_MIN");
+    uint8_t validPx[64] = {};
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 4, 4, validPx, 0) == LAZ_OK, "blit valid stride=0");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 4, 4, validPx, 16) == LAZ_OK, "blit valid stride=16");
+    if (hasV157) {
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 4, 4, tinyPx, -1) == LAZ_ERR_INVALID, "blit stride=-1");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 4, 4, tinyPx, INT_MIN) == LAZ_ERR_INVALID, "blit stride=INT_MIN");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 4, 4, tinyPx, 12) == LAZ_ERR_INVALID, "blit stride < w*4");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 1, 3, tinyPx, 0x40000000) == LAZ_ERR_INVALID, "blit stride overflow span");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, INT_MAX, 1, tinyPx, 0) == LAZ_ERR_INVALID, "blit w=INT_MAX");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 16384, 16384, tinyPx, 0) == LAZ_ERR_INVALID, "blit 16384x16384 > 64MP");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_canvas_blit_rgba, realCanvas, 0, 0, 100000, 100000, tinyPx, 0) == LAZ_ERR_INVALID, "blit 100000x100000");
+    }
+
+    const char dummyLfm[] = "object X: TForm\nend\n";
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_load_lfm_memory, form->raw(), nullptr, 10) == LAZ_ERR_INVALID, "lfm null ptr len=10");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_load_lfm_memory, form->raw(), dummyLfm, 0) == LAZ_ERR_INVALID, "lfm len=0");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_load_lfm_memory, form->raw(), dummyLfm, -1) == LAZ_ERR_INVALID, "lfm len=-1");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_load_lfm_memory, form->raw(), dummyLfm, INT_MIN) == LAZ_ERR_INVALID, "lfm len=INT_MIN");
+    if (hasV157) {
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_load_lfm_memory, form->raw(), dummyLfm, 128 * 1024 * 1024 + 1) == LAZ_ERR_INVALID, "lfm len=128MiB+1");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_load_lfm_memory, form->raw(), dummyLfm, INT_MAX) == LAZ_ERR_INVALID, "lfm len=INT_MAX");
+    }
+
+    // Extreme bounds / client size must never SIGFPE / crash (LAB-31 guard)
+    const int32_t dimEdges[] = {INT_MIN, -200000, -1, 0, 200000, INT_MAX};
+    for (int32_t d : dimEdges) {
+        LAZ_INVOKE(laz_set_bounds, btn.raw(), d, d, d, d);
+        LAZ_INVOKE(laz_set_client_size, form->raw(), d, d);
+    }
+    LAZ_INVOKE(laz_set_bounds, nullptr, 1, 2, 3, 4);
+    LAZ_INVOKE(laz_set_client_size, nullptr, 100, 100);
+    // Restore sane bounds
+    LAZ_INVOKE(laz_set_bounds, btn.raw(), 10, 10, 100, 28);
+    LAZ_INVOKE(laz_set_client_size, form->raw(), 320, 200);
+    ctx.runtime().clearError();
+
+    // 3. Large valid UTF-8 strings, invalid UTF-8 / oversized Form.Caption rejection,
+    // directory-as-file, and null string pointers. Avoid laz_clipboard_set_text(nullptr)
+    // (clears host clipboard).
+    const std::string bigText(16384, 'A');
+    const std::string utf8Title = "Title \xE4\xB8\xAD\xE6\x96\x87 \xF0\x9F\x98\x80";
+    const std::string hugeTitle(8192, 'H');
+    const char badUtf8[] = {'o', 'k', static_cast<char>(0xFF), static_cast<char>(0xFE), 0};
+    const char overlong2[] = {static_cast<char>(0xC0), static_cast<char>(0xAF), 0};
+    const char overlong3[] = {static_cast<char>(0xE0), static_cast<char>(0x80), static_cast<char>(0xAF), 0};
+    const char overlong4[] = {static_cast<char>(0xF0), static_cast<char>(0x80), static_cast<char>(0x80), static_cast<char>(0xAF), 0};
+    const char surrogate[] = {static_cast<char>(0xED), static_cast<char>(0xA0), static_cast<char>(0x80), 0};
+    const char aboveMax[] = {static_cast<char>(0xF4), static_cast<char>(0x90), static_cast<char>(0x80), static_cast<char>(0x80), 0};
+    const char truncTail[] = {static_cast<char>(0xE4), static_cast<char>(0xB8), 0};
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, ed.raw(), "Text", bigText.c_str()) == LAZ_OK,
+              "Edit.Text accepts valid 16 KiB UTF-8");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, form->raw(), "Caption", utf8Title.c_str()) == LAZ_OK,
+              "Form.Caption accepts valid CJK+emoji UTF-8");
+    if (hasV157) {
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, form->raw(), "Caption", badUtf8) == LAZ_ERR_INVALID,
+                  "Form.Caption rejects invalid UTF-8");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, form->raw(), "Caption", overlong2) == LAZ_ERR_INVALID,
+                  "Form.Caption rejects overlong 2B UTF-8");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, form->raw(), "Caption", overlong3) == LAZ_ERR_INVALID,
+                  "Form.Caption rejects overlong 3B UTF-8");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, form->raw(), "Caption", overlong4) == LAZ_ERR_INVALID,
+                  "Form.Caption rejects overlong 4B UTF-8");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, form->raw(), "Caption", surrogate) == LAZ_ERR_INVALID,
+                  "Form.Caption rejects UTF-16 surrogate");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, form->raw(), "Caption", aboveMax) == LAZ_ERR_INVALID,
+                  "Form.Caption rejects >U+10FFFF");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, form->raw(), "Caption", truncTail) == LAZ_ERR_INVALID,
+                  "Form.Caption rejects truncated UTF-8");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, ed.raw(), "Text", badUtf8) == LAZ_ERR_INVALID,
+                  "Edit.Text rejects invalid UTF-8");
+        LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, form->raw(), "Caption", hugeTitle.c_str()) == LAZ_ERR_INVALID,
+                  "Form.Caption rejects oversized title");
+    }
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, ed.raw(), "Text", nullptr) == LAZ_OK,
+              "Edit.Text accepts null as empty string");
+    ctx.runtime().clearError();
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_prop_set_str, ed.raw(), "Text", "EdgeOK") == LAZ_OK, "Edit text recovery");
+    LAB_CHECK(ctx, ed.text() == "EdgeOK", "Edit text recovery readback");
+
+    const std::string dirPath = lab::toUtf8(std::filesystem::temp_directory_path());
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_load_lfm_file, form->raw(), dirPath.c_str()) != LAZ_OK, "load_lfm_file(dir)");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_load_lfm_file, form->raw(), "no_such_dir/nope_12345.lfm") != LAZ_OK, "load_lfm_file(missing)");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, dirPath.c_str()) != LAZ_OK, "image_load_file(dir)");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, "no_such_dir/nope_12345.png") != LAZ_OK, "image_load_file(missing)");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, img, nullptr) != LAZ_OK, "image_load_file(null path)");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, nullptr, "nope.png") != LAZ_OK, "image_load_file(null handle)");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_image_load_file, btn.raw(), "nope.png") != LAZ_OK, "image_load_file(TButton)");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_find_component, nullptr, "x") == nullptr, "find_component(null form)");
+    LAB_CHECK(ctx, LAZ_INVOKE(laz_find_component, form->raw(), nullptr) == nullptr, "find_component(null name)");
+
+    form->hide();
+    ctx.runtime().clearError();
+    ctx.noteMetric("floatOkOnNonFinite=" + std::to_string(floatOkOnNonFinite) +
+                   " fse=" + std::string(fse ? "yes" : "no") +
+                   " v157Guards=" + std::string(hasV157 ? "yes" : "no"));
 }

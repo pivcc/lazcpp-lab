@@ -1,4 +1,4 @@
-// Phase 5 Suite 16: Scale Stress & Steady-State Soak Slow-Leak Radar (SS1-SS4)
+// Phase 5 Suite 16: Scale Stress & Steady-State Soak Slow-Leak Radar (SS1-SS5)
 // Runs as an isolated subprocess binary (`lab_scale_soak`).
 
 #include "core/LabHarness.hpp"
@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -16,6 +18,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef _WIN32
+#  include <process.h>
+#else
+#  include <unistd.h>
+#endif
 
 namespace {
 
@@ -417,16 +424,212 @@ int runSS4(int totalRounds) {
     return 0;
 }
 
+bool writeSolidBmp24ForSoak(const std::filesystem::path &path, int w, int h) {
+    if (w <= 0 || h <= 0) return false;
+    const int rowStride = ((w * 3 + 3) / 4) * 4;
+    const uint32_t imgSize = static_cast<uint32_t>(rowStride * h);
+    const uint32_t fileSize = 54u + imgSize;
+    std::vector<uint8_t> buf(fileSize, 0x33);
+    buf[0] = 'B'; buf[1] = 'M';
+    buf[2] = static_cast<uint8_t>(fileSize & 0xFFu);
+    buf[3] = static_cast<uint8_t>((fileSize >> 8) & 0xFFu);
+    buf[4] = static_cast<uint8_t>((fileSize >> 16) & 0xFFu);
+    buf[5] = static_cast<uint8_t>((fileSize >> 24) & 0xFFu);
+    buf[6] = buf[7] = buf[8] = buf[9] = 0;
+    buf[10] = 54; buf[11] = buf[12] = buf[13] = 0;
+    buf[14] = 40; buf[15] = buf[16] = buf[17] = 0;
+    buf[18] = static_cast<uint8_t>(w & 0xFF);
+    buf[19] = static_cast<uint8_t>((w >> 8) & 0xFF);
+    buf[20] = buf[21] = 0;
+    buf[22] = static_cast<uint8_t>(h & 0xFF);
+    buf[23] = static_cast<uint8_t>((h >> 8) & 0xFF);
+    buf[24] = buf[25] = 0;
+    buf[26] = 1; buf[27] = 0;
+    buf[28] = 24; buf[29] = 0;
+    for (int i = 30; i < 34; ++i) buf[i] = 0;
+    buf[34] = static_cast<uint8_t>(imgSize & 0xFFu);
+    buf[35] = static_cast<uint8_t>((imgSize >> 8) & 0xFFu);
+    buf[36] = static_cast<uint8_t>((imgSize >> 16) & 0xFFu);
+    buf[37] = static_cast<uint8_t>((imgSize >> 24) & 0xFFu);
+    for (int i = 38; i < 54; ++i) buf[i] = 0;
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    ofs.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    return ofs.good();
+}
+
+// SS5: SynEdit 5K-line load/nav/clear stress (full preset) + TImage repeated-load leak soak.
+int runSS5(int totalRounds) {
+    int fail = 0;
+#ifdef _WIN32
+    const unsigned long pid = static_cast<unsigned long>(_getpid());
+#else
+    const unsigned long pid = static_cast<unsigned long>(getpid());
+#endif
+    const auto nowTick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto tmpDir = std::filesystem::temp_directory_path() /
+                        ("lazcpp_lab_ss5_" + std::to_string(pid) + "_" + std::to_string(nowTick));
+    std::error_code ec;
+    std::filesystem::create_directories(tmpDir, ec);
+    if (ec) {
+        std::cout << "[FAIL ] scale_soak/SS5 | failed to create temp dir: " << ec.message() << "\n" << std::flush;
+        return 1;
+    }
+    struct DirCleanup {
+        std::filesystem::path p;
+        ~DirCleanup() {
+            std::error_code e;
+            std::filesystem::remove_all(p, e);
+        }
+    } cleanup{tmpDir};
+
+    // Part A: SynEdit 5,000-line stress (only when TSynEdit is registered in full preset).
+    {
+        auto form = laz::Form::createStandalone();
+        form->name("SS5SynForm").setStr("Position", "poDesigned").bounds(40, 40, 640, 420);
+        LazHandle syn = LAZ_INVOKE(laz_create_control, "TSynEdit", form->raw(), form->raw());
+        if (syn) {
+            LAZ_INVOKE(laz_set_bounds, syn, 0, 0, 620, 380);
+            const auto synFile = tmpDir / "big_5k.txt";
+            bool wroteOk = false;
+            {
+                std::ofstream ofs(synFile, std::ios::binary | std::ios::trunc);
+                const std::string longTail(512, 'x');
+                for (int i = 1; i <= 5000; ++i) {
+                    if (i % 500 == 0) {
+                        ofs << "line_" << i << " " << longTail << "\n";
+                    } else if (i % 100 == 0) {
+                        ofs << "line_" << i << " UTF8_\xE6\xB5\x8B\xE8\xAF\x95_\xCE\xB2_\xCE\xA9\n";
+                    } else {
+                        ofs << "line_" << i << " int val = " << (i * 3) << ";\n";
+                    }
+                }
+                ofs.flush();
+                wroteOk = ofs.good();
+            }
+            const std::string synPath = lab::toUtf8(synFile);
+            LazVal loadArg = laz::detail::makeArgStr(synPath.c_str());
+            LazVal lineMid = laz::detail::makeArgInt(2500);
+            LazVal lineEnd = laz::detail::makeArgInt(5000);
+            LazVal lineTop = laz::detail::makeArgInt(1);
+
+            bool synOk = wroteOk;
+            form->show();
+            for (int r = 0; r < 5 && synOk; ++r) {
+                synOk = (LAZ_INVOKE(laz_call_method, syn, "LoadFromFile", &loadArg, 1, nullptr) == LAZ_OK) &&
+                        (LAZ_INVOKE(laz_call_method, syn, "GotoLine", &lineMid, 1, nullptr) == LAZ_OK) &&
+                        (LAZ_INVOKE(laz_call_method, syn, "GotoLine", &lineEnd, 1, nullptr) == LAZ_OK) &&
+                        (LAZ_INVOKE(laz_call_method, syn, "GotoLine", &lineTop, 1, nullptr) == LAZ_OK);
+                if (synOk) {
+                    int64_t lineCnt = -1;
+                    if (LAZ_INVOKE(laz_prop_get_int, syn, "Lines.Count", &lineCnt) == LAZ_OK) {
+                        synOk = (lineCnt == 5000);
+                    } else {
+                        LAZ_INVOKE0(laz_clear_error);
+                    }
+                }
+                lab::LabDriver::yield(1, 0);
+                if (synOk) {
+                    synOk = (LAZ_INVOKE(laz_call_method, syn, "ClearAll", nullptr, 0, nullptr) == LAZ_OK);
+                }
+            }
+            form->hide();
+            if (!synOk) {
+                std::cout << "[FAIL ] scale_soak/SS5a_synedit_5k_stress\n" << std::flush;
+                ++fail;
+            } else {
+                std::cout << "[PASS ] scale_soak/SS5a_synedit_5k_stress | lines=5000 rounds=5\n" << std::flush;
+            }
+        } else {
+            LAZ_INVOKE0(laz_clear_error);
+            std::cout << "[SKIP ] scale_soak/SS5a_synedit_5k_stress | TSynEdit unavailable (non-full preset)\n" << std::flush;
+        }
+    }
+
+    // Part B: TImage repeated-load/replace steady-state leak soak (all presets; 64x64 BMP ≈ 16 KB RGBA).
+    {
+        const auto bmpFile = tmpDir / "soak_64x64.bmp";
+        if (!writeSolidBmp24ForSoak(bmpFile, 64, 64)) {
+            std::cout << "[FAIL ] scale_soak/SS5b_image_reload_soak | failed to write bmp fixture\n" << std::flush;
+            return fail + 1;
+        }
+        const std::string bmpPath = lab::toUtf8(bmpFile);
+        const int rounds = std::max(80, totalRounds);
+        const int warmup = std::min(40, rounds / 4);
+        std::vector<double> rssKb;
+        rssKb.reserve(static_cast<size_t>(std::max(1, rounds - warmup)));
+
+        auto form = laz::Form::createStandalone();
+        form->name("SS5ImgForm").setStr("Position", "poDesigned").bounds(40, 40, 160, 160);
+        LazHandle img = LAZ_INVOKE(laz_create_control, "TImage", form->raw(), form->raw());
+        if (!img) {
+            std::cout << "[FAIL ] scale_soak/SS5b_image_reload_soak | failed to create TImage\n" << std::flush;
+            return fail + 1;
+        }
+        LAZ_INVOKE(laz_set_bounds, img, 0, 0, 64, 64);
+        form->show();
+
+        lab::ResourceSample steadyStart{};
+        lab::ResourceSample steadyEnd{};
+        bool capturedStart = false;
+        int loadErrs = 0;
+
+        for (int r = 0; r < rounds; ++r) {
+            if (LAZ_INVOKE(laz_image_load_file, img, bmpPath.c_str()) != LAZ_OK) {
+                ++loadErrs;
+            }
+            LAZ_INVOKE(laz_repaint, img);
+            if (r % 4 == 0) lab::LabDriver::yield(1, 0);
+            if (r >= warmup) {
+                auto s = lab::sampleResources();
+                if (!capturedStart) {
+                    steadyStart = s;
+                    capturedStart = true;
+                }
+                steadyEnd = s;
+                rssKb.push_back(s.rssMb * 1024.0);
+            }
+        }
+        form->hide();
+
+        auto reg = olsRegression(rssKb);
+        int64_t cbDelta = steadyEnd.callbacks - steadyStart.callbacks;
+        int64_t gdiDelta = (steadyStart.gdi >= 0 && steadyEnd.gdi >= 0) ? (steadyEnd.gdi - steadyStart.gdi) : 0;
+        int64_t userDelta = (steadyStart.user >= 0 && steadyEnd.user >= 0) ? (steadyEnd.user - steadyStart.user) : 0;
+        int64_t fdDelta = (steadyStart.fd >= 0 && steadyEnd.fd >= 0) ? (steadyEnd.fd - steadyStart.fd) : 0;
+
+        bool imgFail = (loadErrs > 0) || (cbDelta != 0 || steadyEnd.callbacks != 0) ||
+                       (gdiDelta > 8) || (userDelta > 8) || (fdDelta > 6) ||
+                       (rssKb.size() >= 20 && reg.slope > 4.0 && reg.r2 > 0.80);
+        std::ostringstream metrics;
+        metrics << "rounds=" << rounds << "(warmup=" << warmup << ") loadErrs=" << loadErrs
+                << " rssSlope=" << std::fixed << std::setprecision(2) << reg.slope
+                << "KB/r R2=" << std::setprecision(3) << reg.r2
+                << " gdi=" << gdiDelta << " user=" << userDelta << " fd=" << fdDelta;
+        if (imgFail) {
+            std::cout << "[FAIL ] scale_soak/SS5b_image_reload_soak | " << metrics.str() << "\n" << std::flush;
+            ++fail;
+        } else {
+            std::cout << "[PASS ] scale_soak/SS5b_image_reload_soak | " << metrics.str() << "\n" << std::flush;
+        }
+    }
+
+    return fail;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     const char *dllPath = nullptr;
     int soakRounds = 60;
+    bool onlySS5 = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--dll" && i + 1 < argc) dllPath = argv[++i];
         else if (a == "--soak-rounds" && i + 1 < argc) soakRounds = std::max(35, std::atoi(argv[++i]));
+        else if (a == "--only-ss5") onlySS5 = true;
     }
 
     try {
@@ -435,10 +638,13 @@ int main(int argc, char **argv) {
         app.title("lab_scale_soak").initialize();
 
         int fail = 0;
-        fail += runSS1();
-        fail += runSS2();
-        fail += runSS3(rt);
-        fail += runSS4(soakRounds);
+        if (!onlySS5) {
+            fail += runSS1();
+            fail += runSS2();
+            fail += runSS3(rt);
+            fail += runSS4(soakRounds);
+        }
+        fail += runSS5(soakRounds);
         return fail == 0 ? 0 : 1;
     } catch (const std::exception &ex) {
         std::cerr << "FATAL: " << ex.what() << "\n";

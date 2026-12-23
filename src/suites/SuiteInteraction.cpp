@@ -212,3 +212,120 @@ LAB_TEST("interaction/keyboard_tab_ctrl_and_modal_esc", ctx) {
 
     ctx.noteMetric("tab=ok ctrlS=ok modalEsc=ok");
 }
+
+// I5: Modal form + Hint + ComboBox + nested modal + clean close
+// Covers GTK3/Wayland/X11/Win32 event-loop stall, modal z-order, hint blocking, and close crashes.
+LAB_TEST("interaction/modal_hint_combo_and_close", ctx) {
+    auto outer = laz::Form::createStandalone();
+    outer->name("ModalComboHintForm")
+          .caption("Modal Combo Hint")
+          .setStr("Position", "poDesigned")
+          .bounds(80, 80, 360, 200);
+    ctx.attachForm(outer->raw());
+
+    auto cb = outer->add<laz::ComboBox>().name("CbHint").bounds(20, 20, 180, 28);
+    cb.items().add("Alpha");
+    cb.items().add("Beta");
+    cb.items().add("Gamma");
+    cb.itemIndex(1);
+    cb.setBool("ShowHint", true);
+    cb.setStr("Hint", "Combo hint text");
+    outer->setBool("ShowHint", true);
+
+    int ticks = 0;
+    bool nestedOpened = false;
+    bool nestedFallback = false;
+    int32_t nestedResult = 0;
+    bool fallbackClosed = false;
+    bool dropSupported = false;
+    bool dropToggled = false;
+    bool comboIntact = false;
+
+    auto timer = laz::Timer::create(outer->raw(), 40, false);
+    struct TimerOffGuard {
+        laz::Timer &t;
+        ~TimerOffGuard() { t.enabled(false); }
+    } timerGuard{timer};
+
+    timer.onTimer([&]() {
+        ++ticks;
+        if (ticks == 1) {
+            // DroppedDown is public (not published) on standard LCL TCustomComboBox;
+            // toggle only if exposed by the active SDK build without failing otherwise.
+            int32_t drc = LAZ_INVOKE(laz_prop_set_int, cb.raw(), "DroppedDown", 1);
+            if (drc == LAZ_OK) {
+                dropSupported = true;
+                dropToggled = true;
+            } else {
+                LAZ_INVOKE0(laz_clear_error);
+                cb.setStr("Hint", "Combo hint updated");
+            }
+        } else if (ticks == 2) {
+            if (dropSupported) {
+                (void)LAZ_INVOKE(laz_prop_set_int, cb.raw(), "DroppedDown", 0);
+            }
+            comboIntact = (cb.items().count() == 3 && cb.itemIndex() == 1);
+        } else if (ticks == 3 && !nestedOpened) {
+            nestedOpened = true;
+            timer.enabled(false);
+
+            auto nested = laz::Form::createStandalone();
+            nested->name("NestedModalForm")
+                   .caption("Nested Modal")
+                   .setStr("Position", "poDesigned")
+                   .bounds(110, 110, 240, 120);
+            int nestedTicks = 0;
+            auto nt = laz::Timer::create(nested->raw(), 40, false);
+            struct NestedGuard {
+                laz::Timer &t;
+                ~NestedGuard() { t.enabled(false); }
+            } nGuard{nt};
+            nt.onTimer([&]() {
+                ++nestedTicks;
+                if (nestedTicks >= 20) {
+                    nestedFallback = true;
+                    nt.enabled(false);
+                    nested->setInt("ModalResult", LAZ_MR_OK);
+                    nested->close();
+                } else if (nestedTicks >= 2) {
+                    nt.enabled(false);
+                    nested->setInt("ModalResult", LAZ_MR_OK);
+                    nested->close();
+                }
+            });
+            nt.enabled(true);
+            nestedResult = nested->showModal();
+            nt.enabled(false);
+            // nGuard disables nt cleanly BEFORE nested destroys nt at block exit.
+
+            outer->setInt("ModalResult", LAZ_MR_CANCEL);
+            outer->close();
+        } else if (ticks >= 40) {
+            fallbackClosed = true;
+            timer.enabled(false);
+            outer->setInt("ModalResult", LAZ_MR_CANCEL);
+            outer->close();
+        }
+    });
+
+    timer.enabled(true);
+    int32_t outerMr = outer->showModal();
+    timer.enabled(false);
+    lab::LabDriver::yield(3, 5);
+
+    ctx.noteMetric("dropSupported=" + std::to_string(dropSupported ? 1 : 0) +
+                   " drop=" + std::to_string(dropToggled ? 1 : 0) +
+                   " nestedMr=" + std::to_string(nestedResult) +
+                   " outerMr=" + std::to_string(outerMr) +
+                   " ticks=" + std::to_string(ticks));
+
+    LAB_CHECK(ctx, !fallbackClosed, "modal/hint/combo loop hit safety timeout (possible relayout hang)");
+    LAB_CHECK(ctx, !nestedFallback, "nested modal hit safety timeout");
+    LAB_CHECK(ctx, comboIntact, "ComboBox items/index altered during modal/hint cycle");
+    LAB_CHECK(ctx, nestedOpened && nestedResult == LAZ_MR_OK,
+              "nested modal expected mrOK (1), got " + std::to_string(nestedResult));
+    LAB_CHECK(ctx, outerMr == LAZ_MR_CANCEL,
+              "outer modal expected mrCancel (2), got " + std::to_string(outerMr));
+    // Clear forensics while outer is still alive; timerGuard disables timer before outer destroys it.
+    ctx.clearForensics();
+}
