@@ -169,3 +169,56 @@ LAB_TEST("lifecycle/rapid_rebind_and_clear_event", ctx) {
     btn.click();
     LAB_CHECK(ctx, lastTag == 0, "cleared OnClick no longer fires");
 }
+
+LAB_TEST("lifecycle/grid_rebind_and_detach_in_select_cell", ctx) {
+    // Tests deferred slot teardown (DetachOrFree / FInCall / PGridDispatchFrame)
+    // when OnSelectCell clears or replaces its own callback while dispatching.
+    // Note: freeing the grid handle synchronously inside OnSelectCell is avoided
+    // here because LCL's TCustomGrid.CheckPosition/MoveExtend touches Self right
+    // after SelectCell returns.
+    auto form = laz::Form::createStandalone();
+    form->name("GridSelectSelfForm").setStr("Position", "poDesigned").bounds(40, 40, 360, 220);
+
+    // 1. Clear OnSelectCell from inside itself during CreateWnd -> CheckPosition -> SelectCell
+    {
+        auto sg = form->add<laz::StringGrid>(4, 4).bounds(12, 12, 320, 180);
+        sg.cell(0, 0, "H0").cell(1, 1, "V1");
+        int hits = 0;
+        sg.onSelectCell([&](int32_t, int32_t, bool &canSelect) {
+            ++hits;
+            canSelect = true;
+            sg.onSelectCell(nullptr);
+        });
+        LAB_CHECK(ctx, laz::Runtime::activeCallbackCount() == 1, "1 OnSelectCell slot before show");
+        form->show();
+        lab::LabDriver::yield(4, 2);
+        form->hide();
+        LAB_CHECK(ctx, hits == 1, "OnSelectCell fired once and cleared itself (hits=" + std::to_string(hits) + ")");
+        LAB_CHECK(ctx, laz::Runtime::activeCallbackCount() == 0, "deferred detach freed cleared OnSelectCell CallbackBox");
+        LAZ_INVOKE(laz_free, sg.raw());
+        lab::LabDriver::yield(2, 1);
+    }
+
+    // 2. Replace OnSelectCell with a new handler from inside itself, then free the grid cleanly
+    {
+        auto sg = form->add<laz::StringGrid>(4, 4).bounds(12, 12, 320, 180);
+        int firstHits = 0;
+        int secondHits = 0;
+        sg.onSelectCell([&](int32_t, int32_t, bool &canSelect) {
+            ++firstHits;
+            canSelect = true;
+            sg.onSelectCell([&](int32_t, int32_t, bool &canSel2) {
+                ++secondHits;
+                canSel2 = true;
+            });
+        });
+        form->show();
+        lab::LabDriver::yield(4, 2);
+        form->hide();
+        LAB_CHECK(ctx, firstHits == 1, "initial OnSelectCell fired once");
+        LAB_CHECK(ctx, laz::Runtime::activeCallbackCount() == 1, "rebind replaced slot leaving exactly 1 active CallbackBox");
+        LAZ_INVOKE(laz_free, sg.raw());
+        lab::LabDriver::yield(2, 1);
+        LAB_CHECK(ctx, laz::Runtime::activeCallbackCount() == 0, "freeing grid released replacement OnSelectCell CallbackBox");
+    }
+}

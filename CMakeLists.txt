@@ -139,6 +139,9 @@ else()
 endif()
 
 lazcpp_configure_app(lazcpp_lab ${_LAB_APP_FLAGS})
+if(LAZCPP_LINK_MODE STREQUAL "static" AND COMMAND lazcpp_enable_static_eager_all)
+    lazcpp_enable_static_eager_all(lazcpp_lab)
+endif()
 
 # Packaging & linking smoke app (tests APP_ICON on Windows and MACOS_BUNDLE on macOS)
 add_executable(lab_bundle_smoke
@@ -193,6 +196,9 @@ foreach(_probe IN ITEMS probe_fpu_mxcsr probe_locale_signal probe_exit_order pro
     else()
         target_compile_options(${_probe} PRIVATE -Wall -Wextra -Wno-unused-parameter)
     endif()
+    if(_probe STREQUAL "probe_locale_signal" AND LAZCPP_LINK_MODE STREQUAL "static" AND COMMAND lazcpp_enable_static_eager_all)
+        lazcpp_enable_static_eager_all(${_probe})
+    endif()
 endforeach()
 
 option(LAZCPP_LAB_BUILD_MEDIA_PROBE "Build experimental probe_lfm_media_bounds target" OFF)
@@ -203,6 +209,9 @@ if(LAZCPP_LAB_BUILD_MEDIA_PROBE)
         target_compile_options(probe_lfm_media_bounds PRIVATE /W4 /wd4100 /wd4996)
     else()
         target_compile_options(probe_lfm_media_bounds PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+    if(LAZCPP_LINK_MODE STREQUAL "static" AND COMMAND lazcpp_enable_static_eager_all)
+        lazcpp_enable_static_eager_all(probe_lfm_media_bounds)
     endif()
 endif()
 
@@ -283,6 +292,9 @@ foreach(_deep IN ITEMS lab_exhaustive_rtti lab_chaos_fuzz lab_scale_soak lab_ext
         target_compile_options(${_deep} PRIVATE /W4 /wd4100 /wd4996)
     else()
         target_compile_options(${_deep} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+    if(LAZCPP_LINK_MODE STREQUAL "static" AND COMMAND lazcpp_enable_static_eager_all)
+        lazcpp_enable_static_eager_all(${_deep})
     endif()
 endforeach()
 
