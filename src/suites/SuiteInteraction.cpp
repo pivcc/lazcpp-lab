@@ -231,6 +231,7 @@ LAB_TEST("interaction/modal_hint_combo_and_close", ctx) {
     cb.setBool("ShowHint", true);
     cb.setStr("Hint", "Combo hint text");
     outer->setBool("ShowHint", true);
+    auto btnCancelOuter = outer->add<laz::Button>("Cancel").bounds(20, 120, 90, 28).modalResult(LAZ_MR_CANCEL);
 
     int ticks = 0;
     bool nestedOpened = false;
@@ -274,6 +275,7 @@ LAB_TEST("interaction/modal_hint_combo_and_close", ctx) {
                    .caption("Nested Modal")
                    .setStr("Position", "poDesigned")
                    .bounds(110, 110, 240, 120);
+            auto btnOkInner = nested->add<laz::Button>("OK").bounds(20, 20, 90, 28).modalResult(LAZ_MR_OK);
             int nestedTicks = 0;
             auto nt = laz::Timer::create(nested->raw(), 40, false);
             struct NestedGuard {
@@ -285,10 +287,10 @@ LAB_TEST("interaction/modal_hint_combo_and_close", ctx) {
                 if (nestedTicks >= 20) {
                     nestedFallback = true;
                     nt.enabled(false);
-                    nested->setInt("ModalResult", LAZ_MR_OK);
+                    btnOkInner.click();
                 } else if (nestedTicks >= 2) {
                     nt.enabled(false);
-                    nested->setInt("ModalResult", LAZ_MR_OK);
+                    btnOkInner.click();
                 }
             });
             nt.enabled(true);
@@ -296,11 +298,11 @@ LAB_TEST("interaction/modal_hint_combo_and_close", ctx) {
             nt.enabled(false);
             // nGuard disables nt cleanly BEFORE nested destroys nt at block exit.
 
-            outer->setInt("ModalResult", LAZ_MR_CANCEL);
+            btnCancelOuter.click();
         } else if (ticks >= 40) {
             fallbackClosed = true;
             timer.enabled(false);
-            outer->setInt("ModalResult", LAZ_MR_CANCEL);
+            btnCancelOuter.click();
         }
     });
 
