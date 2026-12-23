@@ -286,11 +286,9 @@ LAB_TEST("interaction/modal_hint_combo_and_close", ctx) {
                     nestedFallback = true;
                     nt.enabled(false);
                     nested->setInt("ModalResult", LAZ_MR_OK);
-                    nested->close();
                 } else if (nestedTicks >= 2) {
                     nt.enabled(false);
                     nested->setInt("ModalResult", LAZ_MR_OK);
-                    nested->close();
                 }
             });
             nt.enabled(true);
@@ -299,12 +297,10 @@ LAB_TEST("interaction/modal_hint_combo_and_close", ctx) {
             // nGuard disables nt cleanly BEFORE nested destroys nt at block exit.
 
             outer->setInt("ModalResult", LAZ_MR_CANCEL);
-            outer->close();
         } else if (ticks >= 40) {
             fallbackClosed = true;
             timer.enabled(false);
             outer->setInt("ModalResult", LAZ_MR_CANCEL);
-            outer->close();
         }
     });
 
