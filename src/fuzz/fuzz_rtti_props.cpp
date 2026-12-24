@@ -252,10 +252,21 @@ FuzzRttiState &state() {
 
 void cleanupTmpDir() {
     std::error_code ec;
-    const auto &dir = state().tmpDir;
+    auto &dir = state().tmpDir;
     if (!dir.empty()) {
         std::filesystem::remove_all(dir, ec);
+        dir.clear();
     }
+}
+
+void earlyTeardown() {
+    // Registered via std::atexit() AFTER laz::Application::initialize() so glibc
+    // runs this LIFO before dlopen'd libQt5Gui/widgetset atexit destructors.
+    auto &s = state();
+    s.widgets.clear();
+    s.form.reset();
+    s.rt.reset();
+    cleanupTmpDir();
 }
 
 void sanitizeWidget(const RttiClassInfo &ci, LazHandle h, const std::filesystem::path &tmpDir) {
@@ -359,7 +370,7 @@ void ensureInit() {
         s.tmpDir = base / ("laz_fuzz_rtti_" + std::to_string(pid) + "_" +
                            std::to_string(reinterpret_cast<uintptr_t>(&s)));
         std::filesystem::create_directories(s.tmpDir, ec);
-        std::atexit(cleanupTmpDir);
+        std::atexit(earlyTeardown);
 
         // Dynamically load full registered class/property catalog from laz_export_rtti_json()
         const char *rttiJson = LAZ_INVOKE0(laz_export_rtti_json);
@@ -517,6 +528,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                     std::numeric_limits<int64_t>::max(), std::numeric_limits<int64_t>::min()
                 };
                 int64_t val = (argByte < 13) ? kExtInts[argByte] : static_cast<int64_t>(static_cast<int8_t>(argByte));
+                // Clamp geometry writes inside LCL's 16-bit Smallint TLMMove range
+                // to avoid deliberate ELayoutException (Position range overflow).
+                if (propLow == "left" || propLow == "top" || propLow == "width" || propLow == "height" ||
+                    propLow == "clientwidth" || propLow == "clientheight" ||
+                    propLow.find("boundsrect") != std::string::npos) {
+                    val = std::clamp<int64_t>(val, -8000, 8000);
+                }
                 (void)LAZ_INVOKE(laz_prop_set_int, w.h, prop, val);
                 break;
             }
@@ -571,7 +589,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             }
             case 8: { // Extreme bounds (skip huge sizes on TForm to avoid OOM in X11 backing store)
                 if (w.cls != "TForm") {
-                    static const int32_t kCoords[] = {0, 1, -1, -32000, 100, 2000, 16384, -50};
+                    // Stay within LCL's 16-bit Smallint TLMMove range (avoid ELayoutException).
+                    static const int32_t kCoords[] = {0, 1, -1, -4000, 100, 2000, 4000, -50};
                     int32_t l = kCoords[argByte & 7];
                     int32_t t = kCoords[(argByte >> 3) & 7];
                     int32_t wd = kCoords[wIdx & 7];
