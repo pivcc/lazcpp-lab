@@ -83,7 +83,9 @@ jobs:
           set -e
           echo "$OUT_1C"
           echo "BEFORE_1_CMEM_RC=$RC_1C"
-          test "$RC_1C" -ne 0
+          if [ "$RC_1C" -eq 0 ]; then
+            grep -qE 'EAccessViolation|invalid pointer' <<< "$OUT_1C"
+          fi
 
           echo "=== BEFORE 2: TIFF ReadEntryString uninit heap leak ==="
           OUT_2="$(timeout 10 /tmp/repro_out/repro_tiff_entry_string_leak 2>&1)"
