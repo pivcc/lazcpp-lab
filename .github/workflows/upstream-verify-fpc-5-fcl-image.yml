@@ -92,10 +92,10 @@ jobs:
           echo "$OUT_2"
           grep -q 'TiffImageDescription len=65534' <<< "$OUT_2"
 
-          echo "=== BEFORE 3: PCX BytesPerLine OOB read (EAccessViolation) ==="
+          echo "=== BEFORE 3: PCX BytesPerLine OOB read (EAccessViolation or non-zero heap pixels) ==="
           OUT_3="$(timeout 10 /tmp/repro_out/repro_pcx_bytesperline_oob 2>&1)"
           echo "$OUT_3"
-          grep -q 'EAccessViolation' <<< "$OUT_3"
+          grep -qE 'EAccessViolation|BAD: OK 59908x2 nonzero_row0=[1-9]' <<< "$OUT_3"
 
           echo "=== BEFORE 4: BigTIFF ReadValues 64-bit count wrap -> ERangeError ==="
           OUT_4="$(timeout 10 /tmp/repro_out/repro_bigtiff_readvalues_overflow 2>&1)"

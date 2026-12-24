@@ -46,6 +46,8 @@ var
   MS: TMemoryStream;
   Img: TFPMemoryImage;
   R: TFPReaderPCX;
+  X, NonZero: Integer;
+  C: TFPColor;
 begin
   MS := TMemoryStream.Create;
   Img := TFPMemoryImage.Create(0, 0);
@@ -55,7 +57,15 @@ begin
     MS.Position := 0;
     try
       Img.LoadFromStream(MS, R);
-      WriteLn(LabelStr, ': OK ', Img.Width, 'x', Img.Height);
+      NonZero := 0;
+      if Img.Height > 0 then
+        for X := 0 to Img.Width - 1 do
+        begin
+          C := Img.Colors[X, 0];
+          if (C.Red <> 0) or (C.Green <> 0) or (C.Blue <> 0) then
+            Inc(NonZero);
+        end;
+      WriteLn(LabelStr, ': OK ', Img.Width, 'x', Img.Height, ' nonzero_row0=', NonZero);
     except
       on E: Exception do
         WriteLn(LabelStr, ': EXC ', E.ClassName, ': ', E.Message);
