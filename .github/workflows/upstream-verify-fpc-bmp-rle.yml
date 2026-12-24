@@ -1,0 +1,104 @@
+name: Upstream FPC main Verification (BMP RLE Delta OOB)
+
+on:
+  push:
+    paths:
+      - 'upstream-repros/fpc-bmp-rle-delta/**'
+      - '.github/workflows/upstream-verify-fpc-bmp-rle.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-fpc-bmp-rle:
+    name: FPC main BMP RLE delta (BEFORE + AFTER)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bootstrap FPC and build tools
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends fp-compiler fp-units-rtl fp-units-fcl fp-utils
+          fpc -iV
+
+      - name: Clone and build FPC main (BEFORE)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/fpc/source.git /tmp/fpc-main
+          FPC_MAIN_SHA="$(git -C /tmp/fpc-main rev-parse HEAD)"
+          echo "FPC_MAIN_SHA=${FPC_MAIN_SHA}" | tee -a "$GITHUB_ENV"
+          echo "BOOTSTRAP_FPC=$(fpc -iV)" | tee -a "$GITHUB_ENV"
+          echo "=== FPC main ${FPC_MAIN_SHA} | bootstrap $(fpc -iV) ==="
+          make -C /tmp/fpc-main -j"$(nproc)" all PP="$(command -v fpc)"
+          make -C /tmp/fpc-main install INSTALL_PREFIX=/tmp/fpc-inst PP=/tmp/fpc-main/compiler/ppcx64
+          ln -sf /tmp/fpc-inst/lib/fpc/*/ppcx64 /tmp/fpc-inst/bin/ppcx64
+          FPC_NEW_VER="$(/tmp/fpc-inst/bin/ppcx64 -iV)"
+          echo "FPC_NEW_VER=${FPC_NEW_VER}" | tee -a "$GITHUB_ENV"
+          /tmp/fpc-inst/bin/fpcmkcfg -d basepath=/tmp/fpc-inst/lib/fpc/"${FPC_NEW_VER}" -o /tmp/fpc-inst/fpc.cfg
+          echo "Built FPC main ${FPC_NEW_VER} (${FPC_MAIN_SHA})"
+
+      - name: Run BEFORE on stock FPC main
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          mkdir -p /tmp/repro_out
+
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_out -o/tmp/repro_bmp_rle_before \
+            upstream-repros/fpc-bmp-rle-delta/repro_bmp_rle_delta.lpr
+
+          echo "=== BEFORE BMP RLE (FPC main ${FPC_MAIN_SHA}) ==="
+          for M in valid_rle8 valid_rle4 rle8_delta_oob rle4_delta_oob rle8_delta_chain rle4_delta_chain; do
+            echo "--- BEFORE $M ---"
+            set +e
+            timeout 5 /tmp/repro_bmp_rle_before "$M" 2>&1
+            echo "RC=$?"
+            set -e
+          done
+
+      - name: Apply patch to FPC main and verify AFTER
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          FCL_IMG="/tmp/fpc-main/packages/fcl-image"
+          UNIT_DST="/tmp/fpc-inst/lib/fpc/${FPC_NEW_VER}/units/x86_64-linux/fcl-image"
+
+          (cd /tmp/fpc-main && patch -p1 < "$GITHUB_WORKSPACE/upstream-repros/fpc-bmp-rle-delta/fpc-fpreadbmp-rle-delta.patch")
+
+          echo "=== Rebuild patched fpreadbmp.pp ==="
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -O2 -gl \
+            -Fu"$FCL_IMG/src" -Fi"$FCL_IMG/src" -FU"$UNIT_DST" \
+            "$FCL_IMG/src/fpreadbmp.pp"
+
+          mkdir -p /tmp/repro_after_out
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_after_out -o/tmp/repro_bmp_rle_after \
+            upstream-repros/fpc-bmp-rle-delta/repro_bmp_rle_delta.lpr
+
+          echo "=== AFTER BMP RLE (patched FPC main ${FPC_MAIN_SHA}) ==="
+          for M in valid_rle8 valid_rle4; do
+            echo "--- AFTER $M ---"
+            OUT="$(timeout 5 /tmp/repro_bmp_rle_after "$M" 2>&1)"
+            echo "$OUT"
+            grep -q "^${M}: OK 4x2$" <<< "$OUT"
+            grep -q '0 unfreed memory blocks' <<< "$OUT"
+          done
+
+          for M in rle8_delta_oob rle4_delta_oob rle8_delta_chain rle4_delta_chain; do
+            echo "--- AFTER $M ---"
+            OUT="$(timeout 5 /tmp/repro_bmp_rle_after "$M" 2>&1)"
+            echo "$OUT"
+            grep -q "^${M}: FPImageException: Bad BMP RLE chunk" <<< "$OUT"
+            grep -q '0 unfreed memory blocks' <<< "$OUT"
+            if grep -qiE 'EAccessViolation|SIGSEGV|Wrong signature|Marked memory|[1-9][0-9]* unfreed memory blocks' <<< "$OUT"; then
+              echo "FAIL: heap/crash error in AFTER $M"
+              exit 1
+            fi
+          done
+
+          echo "ALL_FPC_BMP_RLE_AFTER_CHECKS=PASS"
