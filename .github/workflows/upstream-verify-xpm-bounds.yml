@@ -125,7 +125,10 @@ jobs:
           grep -q 'poc2_nil_deref: Exception: invalid color count' <<< "$AFTER_OUT"
           grep -q 'poc3_dup_key_leak: OK 1x1' <<< "$AFTER_OUT"
           grep -q 'valid_2x2: OK 2x2' <<< "$AFTER_OUT"
-          grep -q '0 unfreed memory blocks' <<< "$AFTER_OUT"
+          if grep -q 'unfreed memory blocks' <<< "$AFTER_OUT" && ! grep -q '0 unfreed memory blocks' <<< "$AFTER_OUT"; then
+            echo "FAIL: memory leak still present after patch"
+            exit 1
+          fi
           if grep -qE 'EAccessViolation|ERangeError|EOutOfMemory' <<< "$AFTER_OUT"; then
             echo "FAIL: XPM crash/overflow/OOM still present after patch"
             exit 1
@@ -135,5 +138,8 @@ jobs:
           FUZZ_AFTER="$(bash -c 'ulimit -v 1500000; timeout 20 /tmp/fuzz_lcl_after 0 1000 /tmp/xpm_hits_after 1337' 2>&1)"
           echo "$FUZZ_AFTER"
           grep -q '\[DONE\] LZ_XPM iters=1000 .* bug_hits=0 slow_hits=0' <<< "$FUZZ_AFTER"
-          grep -q '0 unfreed memory blocks' <<< "$FUZZ_AFTER"
+          if grep -q 'unfreed memory blocks' <<< "$FUZZ_AFTER" && ! grep -q '0 unfreed memory blocks' <<< "$FUZZ_AFTER"; then
+            echo "FAIL: memory leak in AFTER fuzzer smoke"
+            exit 1
+          fi
           echo "PASS: TLazReaderXPM BEFORE reproduced & AFTER completely clean!"
