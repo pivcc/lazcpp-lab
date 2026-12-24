@@ -1,0 +1,132 @@
+name: Upstream FPC main Verification (PNG Chunk UAF & BMP SetupRead Leak)
+
+on:
+  push:
+    paths:
+      - 'upstream-repros/fpc-png-chunk-uaf/**'
+      - 'upstream-repros/fpc-bmp-setupread-leak/**'
+      - 'src/fpc_criot/fuzz_fcl_image_criot.lpr'
+      - '.github/workflows/upstream-verify-fpc-png-bmp-criot.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-fpc-png-bmp:
+    name: FPC main PNG UAF + BMP leak (BEFORE + AFTER)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bootstrap FPC and build tools
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends fp-compiler fp-units-rtl fp-units-fcl fp-utils
+          fpc -iV
+
+      - name: Clone and build FPC main (BEFORE)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/fpc/source.git /tmp/fpc-main
+          FPC_MAIN_SHA="$(git -C /tmp/fpc-main rev-parse HEAD)"
+          echo "FPC_MAIN_SHA=${FPC_MAIN_SHA}" | tee -a "$GITHUB_ENV"
+          echo "BOOTSTRAP_FPC=$(fpc -iV)" | tee -a "$GITHUB_ENV"
+          echo "=== FPC main ${FPC_MAIN_SHA} | bootstrap $(fpc -iV) ==="
+          make -C /tmp/fpc-main -j"$(nproc)" all PP="$(command -v fpc)"
+          make -C /tmp/fpc-main install INSTALL_PREFIX=/tmp/fpc-inst PP=/tmp/fpc-main/compiler/ppcx64
+          ln -sf /tmp/fpc-inst/lib/fpc/*/ppcx64 /tmp/fpc-inst/bin/ppcx64
+          FPC_NEW_VER="$(/tmp/fpc-inst/bin/ppcx64 -iV)"
+          echo "FPC_NEW_VER=${FPC_NEW_VER}" | tee -a "$GITHUB_ENV"
+          /tmp/fpc-inst/bin/fpcmkcfg -d basepath=/tmp/fpc-inst/lib/fpc/"${FPC_NEW_VER}" -o /tmp/fpc-inst/fpc.cfg
+          echo "Built FPC main ${FPC_NEW_VER} (${FPC_MAIN_SHA})"
+
+      - name: Run BEFORE reproducers and fuzzer smoke on stock FPC main
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          mkdir -p /tmp/repro_out /tmp/fuzz_hits
+
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_out -o/tmp/repro_png_before \
+            upstream-repros/fpc-png-chunk-uaf/repro_png_chunk_uaf.lpr
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_out -o/tmp/repro_bmp_before \
+            upstream-repros/fpc-bmp-setupread-leak/repro_bmp_setupread_leak.lpr
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_out -o/tmp/fuzz_fcl_image_criot \
+            src/fpc_criot/fuzz_fcl_image_criot.lpr
+
+          echo "=== BEFORE PNG Chunk UAF (FPC main ${FPC_MAIN_SHA}) ==="
+          set +e
+          PNG_BEFORE="$(bash -c 'ulimit -v 1500000; timeout 10 /tmp/repro_png_before' 2>&1)"
+          PNG_RC=$?
+          set -e
+          echo "$PNG_BEFORE"
+          echo "PNG_BEFORE_RC=$PNG_RC"
+          grep -q 'EOutOfMemory' <<< "$PNG_BEFORE"
+          grep -q 'Runtime error 204' <<< "$PNG_BEFORE"
+
+          echo "=== BEFORE BMP SetupRead Leak (FPC main ${FPC_MAIN_SHA}) ==="
+          set +e
+          BMP_BEFORE="$(timeout 10 /tmp/repro_bmp_before 2>&1)"
+          BMP_RC=$?
+          set -e
+          echo "$BMP_BEFORE"
+          echo "BMP_BEFORE_RC=$BMP_RC"
+          grep -q '9 unfreed memory blocks : 18432' <<< "$BMP_BEFORE"
+
+          echo "=== Live fuzzer smoke on stock FPC main (BMP=0, PNG=8) ==="
+          set +e
+          bash -c 'ulimit -v 1500000; timeout 15 /tmp/fuzz_fcl_image_criot 0 1500 /tmp/fuzz_hits 1337' 2>&1 | head -n 25
+          echo "FUZZ_BMP_RC=${PIPESTATUS[0]}"
+          bash -c 'ulimit -v 1500000; timeout 15 /tmp/fuzz_fcl_image_criot 8 1500 /tmp/fuzz_hits 1337' 2>&1 | head -n 25
+          echo "FUZZ_PNG_RC=${PIPESTATUS[0]}"
+          set -e
+
+      - name: Apply patches to FPC main and verify AFTER
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          FCL_IMG="/tmp/fpc-main/packages/fcl-image"
+          UNIT_DST="/tmp/fpc-inst/lib/fpc/${FPC_NEW_VER}/units/x86_64-linux/fcl-image"
+
+          (cd /tmp/fpc-main && patch -p1 < "$GITHUB_WORKSPACE/upstream-repros/fpc-png-chunk-uaf/fpc-fpreadpng-chunk-uaf.patch")
+          (cd /tmp/fpc-main && patch -p1 < "$GITHUB_WORKSPACE/upstream-repros/fpc-bmp-setupread-leak/fpc-fpreadbmp-setupread-leak.patch")
+
+          echo "=== Rebuild patched fpreadpng.pp and fpreadbmp.pp ==="
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -O2 -gl \
+            -Fu"$FCL_IMG/src" -Fi"$FCL_IMG/src" -FU"$UNIT_DST" \
+            "$FCL_IMG/src/fpreadpng.pp"
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -O2 -gl \
+            -Fu"$FCL_IMG/src" -Fi"$FCL_IMG/src" -FU"$UNIT_DST" \
+            "$FCL_IMG/src/fpreadbmp.pp"
+
+          mkdir -p /tmp/repro_after_out
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_after_out -o/tmp/repro_png_after \
+            upstream-repros/fpc-png-chunk-uaf/repro_png_chunk_uaf.lpr
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_after_out -o/tmp/repro_bmp_after \
+            upstream-repros/fpc-bmp-setupread-leak/repro_bmp_setupread_leak.lpr
+
+          echo "=== AFTER PNG Chunk UAF (patched FPC main ${FPC_MAIN_SHA}) ==="
+          PNG_AFTER="$(bash -c 'ulimit -v 1500000; timeout 10 /tmp/repro_png_after' 2>&1)"
+          echo "$PNG_AFTER"
+          grep -q 'Chunk length exceeds stream length' <<< "$PNG_AFTER"
+          grep -q '0 unfreed memory blocks' <<< "$PNG_AFTER"
+          if grep -qiE 'EOutOfMemory|Runtime error 204|does not point to valid memory block' <<< "$PNG_AFTER"; then
+            echo "FAIL: PNG UAF/OOM still present"
+            exit 1
+          fi
+
+          echo "=== AFTER BMP SetupRead Leak (patched FPC main ${FPC_MAIN_SHA}) ==="
+          BMP_AFTER="$(timeout 10 /tmp/repro_bmp_after 2>&1)"
+          echo "$BMP_AFTER"
+          grep -q '0 unfreed memory blocks' <<< "$BMP_AFTER"
+          if grep -qiE '[1-9][0-9]* unfreed memory blocks' <<< "$BMP_AFTER"; then
+            echo "FAIL: BMP leak still present"
+            exit 1
+          fi
+
+          echo "ALL_FPC_PNG_BMP_AFTER_CHECKS=PASS"
