@@ -1,0 +1,20 @@
+--- a/packages/fcl-image/src/fpreadpng.pp
++++ b/packages/fcl-image/src/fpreadpng.pp
+@@ -202,10 +202,17 @@
+       inc (aType);
+     if alength > MaxChunkLength then
+       raise PNGImageException.Create ('Invalid chunklength');
++    if (TheStream.Size > 0) and (TheStream.Position >= 0) and
++       (Int64(alength) > TheStream.Size - TheStream.Position) then
++      raise PNGImageException.Create ('Chunk length exceeds stream length');
+     if alength > acapacity then
+       begin
+       if acapacity > 0 then
++        begin
+         freemem (data);
++        data := nil;
++        acapacity := 0;
++        end;
+       GetMem (data, alength);
+       acapacity := alength;
+       end;

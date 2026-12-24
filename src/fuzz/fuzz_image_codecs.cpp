@@ -38,7 +38,7 @@ uint32_t readU32BE(const uint8_t *p) {
 
 // Pre-check common container headers because TPicture.Width/Height are public
 // (not published RTTI) and are not readable through laz_prop_get_int.
-bool isSafeContainerDim(const uint8_t *buf, size_t len) {
+bool isSafeContainerDim(const uint8_t *buf, size_t len, const char *ext) {
     if (len >= 24 && std::memcmp(buf, "\x89PNG\r\n\x1a\n", 8) == 0 &&
         std::memcmp(buf + 12, "IHDR", 4) == 0) {
         return readU32BE(buf + 16) <= kMaxSafeRenderDim &&
@@ -54,6 +54,24 @@ bool isSafeContainerDim(const uint8_t *buf, size_t len) {
     if (len >= 10 && (std::memcmp(buf, "GIF87a", 6) == 0 || std::memcmp(buf, "GIF89a", 6) == 0)) {
         return readU16LE(buf + 6) <= kMaxSafeRenderDim &&
                readU16LE(buf + 8) <= kMaxSafeRenderDim;
+    }
+    if (len >= 12 && std::memcmp(buf, "qoif", 4) == 0) {
+        return readU32BE(buf + 4) <= kMaxSafeRenderDim &&
+               readU32BE(buf + 8) <= kMaxSafeRenderDim;
+    }
+    if (len >= 22 && std::memcmp(buf, "8BPS", 4) == 0) {
+        return readU32BE(buf + 14) <= kMaxSafeRenderDim &&
+               readU32BE(buf + 18) <= kMaxSafeRenderDim;
+    }
+    if (len >= 16 && buf[0] == 0x0A) { // PCX
+        int32_t x0 = readU16LE(buf + 4), y0 = readU16LE(buf + 6);
+        int32_t x1 = readU16LE(buf + 8), y1 = readU16LE(buf + 10);
+        return (x1 - x0) <= kMaxSafeRenderDim && (y1 - y0) <= kMaxSafeRenderDim;
+    }
+    if (len >= 18 && ext && std::strcmp(ext, ".tga") == 0) { // TGA header when extension is .tga
+        if (readU16LE(buf + 12) > kMaxSafeRenderDim || readU16LE(buf + 14) > kMaxSafeRenderDim) {
+            return false;
+        }
     }
     return true;
 }
@@ -73,10 +91,20 @@ FuzzImgState &state() {
 
 void cleanupTmpDir() {
     std::error_code ec;
-    const auto &dir = state().tmpDir;
+    auto &dir = state().tmpDir;
     if (!dir.empty()) {
         std::filesystem::remove_all(dir, ec);
+        dir.clear();
     }
+}
+
+void earlyTeardown() {
+    // Run LIFO before dlopen'd libQt5Gui/widgetset atexit destructors.
+    auto &s = state();
+    s.img = nullptr;
+    s.form.reset();
+    s.rt.reset();
+    cleanupTmpDir();
 }
 
 LazHandle createImg(laz::Form &form) {
@@ -108,7 +136,7 @@ void ensureInit() {
         s.tmpDir = base / ("laz_fuzz_img_" + std::to_string(pid) + "_" +
                            std::to_string(reinterpret_cast<uintptr_t>(&s)));
         std::filesystem::create_directories(s.tmpDir, ec);
-        std::atexit(cleanupTmpDir);
+        std::atexit(earlyTeardown);
     }
 }
 
@@ -154,7 +182,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
     auto &s = state();
     static const char *kExts[] = {
-        ".png", ".jpg", ".bmp", ".ico", ".gif", ".xpm", ".pnm", ".tga", ".tif"
+        ".png", ".jpg", ".bmp", ".ico", ".cur", ".icns", ".gif", ".xpm",
+        ".pnm", ".ppm", ".pgm", ".pbm", ".tga", ".tif", ".pcx", ".psd",
+        ".hdr", ".qoi", ".webp", ".xwd"
     };
     constexpr size_t kExtCount = sizeof(kExts) / sizeof(kExts[0]);
     const uint8_t sel = data[0];
@@ -179,7 +209,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     std::string p = fp.string();
     int32_t rc = LAZ_INVOKE(laz_image_load_file, s.img, p.c_str());
 
-    const bool safeDim = isSafeContainerDim(data + 1, size - 1);
+    const bool safeDim = isSafeContainerDim(data + 1, size - 1, ext);
     if (rc == LAZ_OK) {
         exerciseRenderOracle(s.img, sel, safeDim);
         if (reload) {

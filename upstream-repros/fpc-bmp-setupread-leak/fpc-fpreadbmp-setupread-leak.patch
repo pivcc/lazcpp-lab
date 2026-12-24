@@ -1,0 +1,10 @@
+--- a/packages/fcl-image/src/fpreadbmp.pp
++++ b/packages/fcl-image/src/fpreadbmp.pp
+@@ -217,6 +217,7 @@
+   lTriple: TColorRGB;
+ 
+ begin
++  FreeBufs;
+   RedBits:=8;
+   GreenBits:=8;
+   BlueBits:=8;
