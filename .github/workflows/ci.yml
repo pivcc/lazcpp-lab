@@ -383,7 +383,7 @@ jobs:
   # ==========================================================================
   macos:
     name: macOS (arm64 / Cocoa .app bundle)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -458,7 +458,7 @@ jobs:
             runner: ubuntu-22.04
             asset: linux-x64-qt5.tar.gz
           - os_label: macos-arm64
-            runner: macos-15
+            runner: macos-26
             asset: macos-arm64-cocoa.tar.gz
     steps:
       - uses: actions/checkout@v4
@@ -953,7 +953,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-15
+            runner: macos-26
           - arch: x64
             runner: macos-15-intel
     steps:
@@ -1010,7 +1010,7 @@ jobs:
             runner: windows-latest
           - label: macOS arm64 Clang ASan
             kind: mac-asan
-            runner: macos-15
+            runner: macos-26
     steps:
       - uses: actions/checkout@v4
 
