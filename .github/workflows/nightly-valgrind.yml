@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DEFAULT_LAZCPP_TAG: "v1.6.1"
+  DEFAULT_LAZCPP_TAG: "v1.6.2"
 
 jobs:
   valgrind-memcheck:
