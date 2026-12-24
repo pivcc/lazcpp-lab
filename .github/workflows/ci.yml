@@ -457,9 +457,6 @@ jobs:
           - os_label: linux-qt5
             runner: ubuntu-22.04
             asset: linux-x64-qt5.tar.gz
-          - os_label: macos-arm64
-            runner: macos-26
-            asset: macos-arm64-cocoa.tar.gz
     steps:
       - uses: actions/checkout@v4
 
@@ -529,8 +526,31 @@ jobs:
           echo "$OUT2"
           echo "$OUT1" | grep -qE "lazcpp (1\.([2-9]|[1-9][0-9]+)|([2-9]|[1-9][0-9]+)\.)"
 
+  abi-backward-compat-macos:
+    name: ABI v1 Backward Compat (macos-arm64)
+    # Run after the main macos job so only one macos-26 arm64 runner is requested at a time.
+    needs: macos
+    if: ${{ !cancelled() }}
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download baseline SDK (${{ env.ABI_BASELINE_TAG }})
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ env.ABI_BASELINE_TAG }}
+          asset: macos-arm64-cocoa.tar.gz
+          dest: sdk-old
+
+      - name: Download target SDK
+        uses: ./.github/actions/download-lazcpp-sdk
+        with:
+          tag: ${{ inputs.lazcpp_tag || env.DEFAULT_LAZCPP_TAG }}
+          asset: macos-arm64-cocoa.tar.gz
+          dest: sdk-new
+
       - name: macOS arm64 compile against ${{ env.ABI_BASELINE_TAG }}, run against target .dylib
-        if: matrix.os_label == 'macos-arm64'
         run: |
           set -euo pipefail
           cmake -S . -B build-abi -DCMAKE_BUILD_TYPE=Release -DLAZCPP_LINK_MODE=import -DCMAKE_PREFIX_PATH="$PWD/sdk-old"
