@@ -1,0 +1,31 @@
+--- a/packages/fcl-image/src/fpreadpsd.pas
++++ b/packages/fcl-image/src/fpreadpsd.pas
+@@ -344,8 +344,13 @@
+          if (signature=PSD_ResourceSectionSignature) then
+          begin
+            blockID :=BEtoN(Word(curBlock^.ID));
+-           blockName :=curBlock^.Name;
+-           setLength(blockName, curBlock^.NameLen);
++           blockName :='';
++           if curBlock^.NameLen > 0 then
++           begin
++             if pPosition + 7 + curBlock^.NameLen > TotalBlockSize then break;
++             setLength(blockName, curBlock^.NameLen);
++             Move(curBlock^.Name, blockName[1], curBlock^.NameLen);
++           end;
+            curBlockData :=PPSDResourceBlockData(curBlock);
+ 
+            Inc(Pointer(curBlockData), sizeof(TPSDResourceBlock));
+@@ -371,7 +376,11 @@
+            ReadResourceBlockData(Img, blockID, blockName, dataSize, curBlockData);
+            Inc(Pointer(curBlockData), dataSize);
+          end
+-         else Inc(Pointer(curBlockData), 1); //skip padding or something went wrong, search for next '8BIM'
++         else
++         begin
++           curBlockData :=PPSDResourceBlockData(curBlock);
++           Inc(Pointer(curBlockData), 1); //skip padding or something went wrong, search for next '8BIM'
++         end;
+ 
+          curBlock :=PPSDResourceBlock(curBlockData);
+          pPosition :=Pointer(curBlockData)-Pointer(blockData);

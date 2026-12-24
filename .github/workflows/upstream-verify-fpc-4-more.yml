@@ -1,0 +1,167 @@
+name: Upstream FPC main Verification (4 Additional fcl-image Bugs)
+
+on:
+  push:
+    paths:
+      - 'upstream-repros/fpc-tga-8bpp-truecolor-oob/**'
+      - 'upstream-repros/fpc-tiff-float-palette/**'
+      - 'upstream-repros/fpc-tiff-lzw-leak/**'
+      - 'upstream-repros/fpc-psd-resource-name-oob/**'
+      - '.github/workflows/upstream-verify-fpc-4-more.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-fpc-4:
+    name: FPC main 4 more fcl-image bugs (BEFORE + AFTER + Valgrind)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bootstrap FPC and Valgrind
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+            fp-compiler fp-units-rtl fp-units-fcl fp-utils valgrind libc6-dev
+          fpc -iV
+          valgrind --version
+
+      - name: Clone and build FPC main (BEFORE)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/fpc/source.git /tmp/fpc-main
+          FPC_MAIN_SHA="$(git -C /tmp/fpc-main rev-parse HEAD)"
+          echo "FPC_MAIN_SHA=${FPC_MAIN_SHA}" | tee -a "$GITHUB_ENV"
+          echo "=== FPC main ${FPC_MAIN_SHA} | bootstrap $(fpc -iV) ==="
+          make -C /tmp/fpc-main -j"$(nproc)" all PP="$(command -v fpc)"
+          make -C /tmp/fpc-main install INSTALL_PREFIX=/tmp/fpc-inst PP=/tmp/fpc-main/compiler/ppcx64
+          ln -sf /tmp/fpc-inst/lib/fpc/*/ppcx64 /tmp/fpc-inst/bin/ppcx64
+          FPC_NEW_VER="$(/tmp/fpc-inst/bin/ppcx64 -iV)"
+          echo "FPC_NEW_VER=${FPC_NEW_VER}" | tee -a "$GITHUB_ENV"
+          /tmp/fpc-inst/bin/fpcmkcfg -d basepath=/tmp/fpc-inst/lib/fpc/"${FPC_NEW_VER}" -o /tmp/fpc-inst/fpc.cfg
+
+      - name: Run BEFORE reproducers (-gh + Valgrind) on stock FPC main
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          mkdir -p /tmp/repro_out /tmp/vg_logs
+
+          for entry in \
+            "fpc-tga-8bpp-truecolor-oob:repro_tga_8bpp_truecolor_oob" \
+            "fpc-tiff-float-palette:repro_tiff_float_palette" \
+            "fpc-tiff-lzw-leak:repro_tiff_lzw_leak" \
+            "fpc-psd-resource-name-oob:repro_psd_resource_name_oob"; do
+            dir="${entry%%:*}"; bin="${entry##*:}"
+            "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_out -o"/tmp/repro_out/$bin" "upstream-repros/$dir/$bin.lpr"
+          done
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -dUSE_CMEM -Criot -gl -FU/tmp/repro_out -o/tmp/repro_out/repro_tga_cmem \
+            upstream-repros/fpc-tga-8bpp-truecolor-oob/repro_tga_8bpp_truecolor_oob.lpr
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -dUSE_CMEM -Criot -gl -FU/tmp/repro_out -o/tmp/repro_out/repro_psd_cmem \
+            upstream-repros/fpc-psd-resource-name-oob/repro_psd_resource_name_oob.lpr
+
+          echo "=== BEFORE 1: TGA 8bpp truecolor OOB (-gh + Valgrind) ==="
+          B1="$(timeout 10 /tmp/repro_out/repro_tga_8bpp_truecolor_oob 2>&1)"
+          echo "$B1"
+          timeout 20 valgrind --tool=memcheck --num-callers=12 --log-file=/tmp/vg_logs/tga_before.log /tmp/repro_out/repro_tga_cmem
+          grep -E "Invalid read|ERROR SUMMARY" /tmp/vg_logs/tga_before.log | head -n 20
+          grep -q 'Invalid read' /tmp/vg_logs/tga_before.log
+
+          echo "=== BEFORE 2: TIFF IEEEFloat + Palette EInvalidOp ==="
+          B2="$(timeout 10 /tmp/repro_out/repro_tiff_float_palette 2>&1)"
+          echo "$B2"
+          grep -q 'EInvalidOp' <<< "$B2"
+
+          echo "=== BEFORE 3: TIFF DecompressLZW NewBuffer leak ==="
+          set +e
+          B3="$(timeout 10 /tmp/repro_out/repro_tiff_lzw_leak 2>&1)"
+          RC3=$?
+          set -e
+          echo "$B3"
+          echo "BEFORE_LZW_RC=$RC3"
+          grep -q '1 unfreed memory blocks : 32' <<< "$B3"
+
+          echo "=== BEFORE 4: PSD ReadResourceBlocks 16B OOB read (Valgrind) ==="
+          timeout 20 valgrind --tool=memcheck --num-callers=12 --log-file=/tmp/vg_logs/psd_before.log /tmp/repro_out/repro_psd_cmem
+          grep -E "Invalid read|ERROR SUMMARY|READRESOURCEBLOCKS" /tmp/vg_logs/psd_before.log | head -n 25
+          grep -q 'Invalid read' /tmp/vg_logs/psd_before.log
+
+      - name: Apply all 4 patches to FPC main and verify AFTER
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          FCL_IMG="/tmp/fpc-main/packages/fcl-image"
+          UNIT_DST="/tmp/fpc-inst/lib/fpc/${FPC_NEW_VER}/units/x86_64-linux/fcl-image"
+
+          for p in \
+            "fpc-tga-8bpp-truecolor-oob/fpc-fpreadtga-8bpp-truecolor.patch" \
+            "fpc-tiff-float-palette/fpc-fpreadtiff-float-palette.patch" \
+            "fpc-tiff-lzw-leak/fpc-fpreadtiff-lzw-leak.patch" \
+            "fpc-psd-resource-name-oob/fpc-fpreadpsd-resource-name-oob.patch"; do
+            (cd /tmp/fpc-main && patch -p1 < "$GITHUB_WORKSPACE/upstream-repros/$p")
+          done
+
+          for u in fpreadtga.pp fpreadtiff.pas fpreadpsd.pas; do
+            "$PPC" -n @"$CFG" -Mobjfpc -Sh -O2 -gl \
+              -Fu"$FCL_IMG/src" -Fi"$FCL_IMG/src" -FU"$UNIT_DST" \
+              "$FCL_IMG/src/$u"
+          done
+
+          mkdir -p /tmp/repro_after
+          for entry in \
+            "fpc-tga-8bpp-truecolor-oob:repro_tga_8bpp_truecolor_oob" \
+            "fpc-tiff-float-palette:repro_tiff_float_palette" \
+            "fpc-tiff-lzw-leak:repro_tiff_lzw_leak" \
+            "fpc-psd-resource-name-oob:repro_psd_resource_name_oob"; do
+            dir="${entry%%:*}"; bin="${entry##*:}"
+            "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_after -o"/tmp/repro_after/$bin" "upstream-repros/$dir/$bin.lpr"
+          done
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -dUSE_CMEM -Criot -gl -FU/tmp/repro_after -o/tmp/repro_after/repro_tga_cmem \
+            upstream-repros/fpc-tga-8bpp-truecolor-oob/repro_tga_8bpp_truecolor_oob.lpr
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -dUSE_CMEM -Criot -gl -FU/tmp/repro_after -o/tmp/repro_after/repro_psd_cmem \
+            upstream-repros/fpc-psd-resource-name-oob/repro_psd_resource_name_oob.lpr
+
+          echo "=== AFTER 1: TGA 8bpp truecolor (-gh + Valgrind) ==="
+          A1="$(timeout 10 /tmp/repro_after/repro_tga_8bpp_truecolor_oob 2>&1)"
+          echo "$A1"
+          grep -q 'Unsupported truecolor Targa pixel depth' <<< "$A1"
+          grep -q 'GOOD: OK 16x1 nonzero_row0=0' <<< "$A1"
+          grep -q '0 unfreed memory blocks' <<< "$A1"
+          timeout 20 valgrind --tool=memcheck --num-callers=12 --log-file=/tmp/vg_logs/tga_after.log /tmp/repro_after/repro_tga_cmem
+          grep -E "Invalid read|ERROR SUMMARY" /tmp/vg_logs/tga_after.log | head -n 10
+          ! grep -q 'Invalid read' /tmp/vg_logs/tga_after.log
+
+          echo "=== AFTER 2: TIFF IEEEFloat + Palette ==="
+          A2="$(timeout 10 /tmp/repro_after/repro_tiff_float_palette 2>&1)"
+          echo "$A2"
+          grep -q 'Palette images require integer samples' <<< "$A2"
+          grep -q 'GOOD: OK 1x1' <<< "$A2"
+          grep -q '0 unfreed memory blocks' <<< "$A2"
+
+          echo "=== AFTER 3: TIFF DecompressLZW leak ==="
+          A3="$(timeout 10 /tmp/repro_after/repro_tiff_lzw_leak 2>&1)"
+          echo "$A3"
+          grep -q 'LZW code out of bounds' <<< "$A3"
+          grep -q 'GOOD: OK 1x1' <<< "$A3"
+          grep -q '0 unfreed memory blocks' <<< "$A3"
+
+          echo "=== AFTER 4: PSD ReadResourceBlocks (Valgrind) ==="
+          timeout 20 valgrind --tool=memcheck --num-callers=12 --log-file=/tmp/vg_logs/psd_after.log /tmp/repro_after/repro_psd_cmem
+          grep -E "Invalid read|ERROR SUMMARY" /tmp/vg_logs/psd_after.log | head -n 10
+          ! grep -q 'Invalid read' /tmp/vg_logs/psd_after.log
+
+          echo "ALL_4_MORE_FPC_CHECKS=PASS"
+
+      - name: Upload Valgrind logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fpc-4-more-valgrind-logs
+          path: /tmp/vg_logs/
+          if-no-files-found: ignore

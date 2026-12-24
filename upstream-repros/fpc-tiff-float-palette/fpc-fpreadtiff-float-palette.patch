@@ -1,0 +1,11 @@
+--- a/packages/fcl-image/src/fpreadtiff.pas
++++ b/packages/fcl-image/src/fpreadtiff.pas
+@@ -331,6 +331,8 @@
+       if RegularSampleCnt<>1 then
+         TiffError('palette images expect one sample per pixel, but found '+
+           IntToStr(SampleCnt));
++      if (IFD.SampleFormat = TiffSampleFormatIEEEFloat) or (SampleBits[0] > 16) then
++        TiffError('Palette images require integer samples <= 16 bit');
+ 
+       if IFD.ColorMap > 0 then
+       begin
