@@ -1,6 +1,7 @@
 program fuzz_fcl_image_criot;
 {$mode objfpc}{$H+}
 uses
+  {$IFDEF USE_CMEM}cmem,{$ENDIF}
   SysUtils, Classes, FPImage,
   FPReadBMP, FPReadDDS, FPReadGIF, FPReadHDR, FPReadICO,
   FPReadJPEG, FPReadPCX, FPReadPNG, FPReadPNM, FPReadPSD, FPReadQOI,
@@ -65,7 +66,211 @@ begin
   for I := 1 to Length(S) do SeedBuf[I - 1] := Byte(S[I]);
 end;
 
-procedure SeedForReader(Idx: Integer; out Len: Integer);
+procedure AppendByte(var Len: Integer; V: Byte);
+begin
+  if Len < Length(SeedBuf) then begin SeedBuf[Len] := V; Inc(Len); end;
+end;
+
+procedure AppendU16LE(var Len: Integer; V: Word);
+begin
+  AppendByte(Len, Byte(V and $FF));
+  AppendByte(Len, Byte((V shr 8) and $FF));
+end;
+
+procedure AppendU32LE(var Len: Integer; V: LongWord);
+begin
+  AppendByte(Len, Byte(V and $FF));
+  AppendByte(Len, Byte((V shr 8) and $FF));
+  AppendByte(Len, Byte((V shr 16) and $FF));
+  AppendByte(Len, Byte((V shr 24) and $FF));
+end;
+
+procedure AppendU64LE(var Len: Integer; V: QWord);
+begin
+  AppendU32LE(Len, LongWord(V and $FFFFFFFF));
+  AppendU32LE(Len, LongWord((V shr 32) and $FFFFFFFF));
+end;
+
+procedure AppendU16BE(var Len: Integer; V: Word);
+begin
+  AppendByte(Len, Byte((V shr 8) and $FF));
+  AppendByte(Len, Byte(V and $FF));
+end;
+
+procedure AppendU32BE(var Len: Integer; V: LongWord);
+begin
+  AppendByte(Len, Byte((V shr 24) and $FF));
+  AppendByte(Len, Byte((V shr 16) and $FF));
+  AppendByte(Len, Byte((V shr 8) and $FF));
+  AppendByte(Len, Byte(V and $FF));
+end;
+
+procedure AppendAscii(var Len: Integer; const S: AnsiString);
+var I: Integer;
+begin
+  for I := 1 to Length(S) do AppendByte(Len, Byte(S[I]));
+end;
+
+procedure AppendTagLE(var Len: Integer; Tag, Typ: Word; Cnt, Val: LongWord);
+begin
+  AppendU16LE(Len, Tag);
+  AppendU16LE(Len, Typ);
+  AppendU32LE(Len, Cnt);
+  AppendU32LE(Len, Val);
+end;
+
+procedure AppendBigTagLE(var Len: Integer; Tag, Typ: Word; Cnt, Val: QWord);
+begin
+  AppendU16LE(Len, Tag);
+  AppendU16LE(Len, Typ);
+  AppendU64LE(Len, Cnt);
+  AppendU64LE(Len, Val);
+end;
+
+procedure SeedPCX(out Len: Integer);
+begin
+  FillChar(SeedBuf, 256, 0);
+  // Valid 128-byte PCX 4x2 24bpp (3 planes, BytesPerLine=4, PaletteType=1)
+  SeedBuf[0] := $0A; // ZSoft PCX magic
+  SeedBuf[1] := 5;   // version 3.0
+  SeedBuf[2] := 1;   // RLE encoding
+  SeedBuf[3] := 8;   // 8 bits/plane
+  SeedBuf[8] := 3;   // XMax = 3 (Width = 4)
+  SeedBuf[10] := 1;  // YMax = 1 (Height = 2)
+  SeedBuf[12] := 72; // HDpi
+  SeedBuf[14] := 72; // VDpi
+  SeedBuf[65] := 3;  // ColorPlanes = 3
+  SeedBuf[66] := 4;  // BytesPerLine = 4
+  SeedBuf[68] := 1;  // PaletteType = 1 (color)
+  Len := 128 + 24;   // 2 scanlines * 3 planes * 4 bytes
+end;
+
+procedure SeedPSD(out Len: Integer);
+var ResStart: Integer;
+begin
+  FillChar(SeedBuf, 256, 0);
+  Len := 0;
+  // Valid 8BPS v1 4x2 8-bit RGB
+  AppendAscii(Len, '8BPS');
+  AppendU16BE(Len, 1);        // version 1
+  Len := Len + 6;             // reserved
+  AppendU16BE(Len, 3);        // channels = 3 (RGB)
+  AppendU32BE(Len, 2);        // height = 2
+  AppendU32BE(Len, 4);        // width = 4
+  AppendU16BE(Len, 8);        // depth = 8
+  AppendU16BE(Len, 3);        // color mode = RGB
+  AppendU32BE(Len, 0);        // ColorModeData len = 0
+  // Image Resources section containing valid 8BIM $03ED (ResolutionInfo, 16 bytes)
+  ResStart := 4 + 4 + 2 + 2 + 4 + 16; // 32 bytes (2-byte Pascal name padded to even = 2)
+  AppendU32BE(Len, ResStart);
+  AppendAscii(Len, '8BIM');
+  AppendU16BE(Len, $03ED);    // PSD_RESN_INFO
+  AppendU16BE(Len, 0);        // empty Pascal name (1 len byte + 1 pad byte)
+  AppendU32BE(Len, 16);       // SizeOf(TResolutionInfo) = 16
+  AppendU32BE(Len, 72 shl 16);// hRes 72.0
+  AppendU16BE(Len, 1);        // hResUnit
+  AppendU16BE(Len, 1);        // widthUnit
+  AppendU32BE(Len, 72 shl 16);// vRes 72.0
+  AppendU16BE(Len, 1);        // vResUnit
+  AppendU16BE(Len, 1);        // heightUnit
+  AppendU32BE(Len, 0);        // LayerAndMask len = 0
+  AppendU16BE(Len, 0);        // Compression = raw
+  Len := Len + 24;            // 3 * 2 * 4 pixel bytes
+end;
+
+procedure SeedTIFF(Variant: Integer; out Len: Integer);
+var OffDesc, OffPix, OffBps, OffCmap, OffStrips: Integer;
+begin
+  FillChar(SeedBuf, 512, 0);
+  Len := 0;
+  case Variant mod 4 of
+    0: begin
+      // Standard TIFF (42) with ImageDescription (tag 270) ASCII + RGB 4x2
+      AppendAscii(Len, 'II'); AppendU16LE(Len, 42); AppendU32LE(Len, 8);
+      AppendU16LE(Len, 9); // 9 tags
+      OffBps := 8 + 2 + 9 * 12 + 4; // 122
+      OffDesc := OffBps + 6;        // 128
+      OffPix := OffDesc + 12;       // 140
+      AppendTagLE(Len, 256, 4, 1, 4);        // ImageWidth = 4
+      AppendTagLE(Len, 257, 4, 1, 2);        // ImageLength = 2
+      AppendTagLE(Len, 258, 3, 3, OffBps);   // BitsPerSample = 8,8,8
+      AppendTagLE(Len, 259, 3, 1, 1);        // Compression = none
+      AppendTagLE(Len, 262, 3, 1, 2);        // Photometric = RGB
+      AppendTagLE(Len, 270, 2, 8, OffDesc);  // ImageDescription (ASCII, 8 bytes)
+      AppendTagLE(Len, 273, 4, 1, OffPix);   // StripOffsets
+      AppendTagLE(Len, 277, 3, 1, 3);        // SamplesPerPixel = 3
+      AppendTagLE(Len, 279, 4, 1, 24);       // StripByteCounts = 24
+      AppendU32LE(Len, 0);                   // next IFD = 0
+      AppendU16LE(Len, 8); AppendU16LE(Len, 8); AppendU16LE(Len, 8);
+      AppendAscii(Len, 'hello!'#0#0#0#0#0#0);
+      Len := OffPix + 24;
+    end;
+    1: begin
+      // Valid BigTIFF (43) with StripOffsets as LONG[2] + StripByteCounts LONG[2]
+      AppendAscii(Len, 'II'); AppendU16LE(Len, 43); AppendU16LE(Len, 8); AppendU16LE(Len, 0);
+      AppendU64LE(Len, 16); // first IFD offset
+      AppendU64LE(Len, 8);  // 8 tags
+      OffBps := 16 + 8 + 8 * 20 + 8; // 192
+      OffStrips := OffBps + 8;       // 200
+      OffPix := OffStrips + 8;       // 208
+      AppendBigTagLE(Len, 256, 4, 1, 4);        // Width = 4
+      AppendBigTagLE(Len, 257, 4, 1, 2);        // Height = 2
+      AppendBigTagLE(Len, 258, 3, 3, OffBps);   // BitsPerSample = 8,8,8
+      AppendBigTagLE(Len, 259, 3, 1, 1);        // Compression = none
+      AppendBigTagLE(Len, 262, 3, 1, 2);        // Photometric = RGB
+      AppendBigTagLE(Len, 273, 4, 2, OffStrips);// StripOffsets LONG[2]
+      AppendBigTagLE(Len, 277, 3, 1, 3);        // SamplesPerPixel = 3
+      AppendBigTagLE(Len, 278, 4, 1, 1);        // RowsPerStrip = 1
+      AppendU64LE(Len, 0);                      // next IFD = 0
+      AppendU16LE(Len, 8); AppendU16LE(Len, 8); AppendU16LE(Len, 8); AppendU16LE(Len, 0);
+      AppendU32LE(Len, OffPix); AppendU32LE(Len, OffPix + 12);
+      Len := OffPix + 24;
+    end;
+    2: begin
+      // Standard TIFF (42) with Compression=5 (LZW)
+      AppendAscii(Len, 'II'); AppendU16LE(Len, 42); AppendU32LE(Len, 8);
+      AppendU16LE(Len, 8);
+      OffBps := 8 + 2 + 8 * 12 + 4; // 110
+      OffPix := OffBps + 6;         // 116
+      AppendTagLE(Len, 256, 4, 1, 4);
+      AppendTagLE(Len, 257, 4, 1, 2);
+      AppendTagLE(Len, 258, 3, 3, OffBps);
+      AppendTagLE(Len, 259, 3, 1, 5);        // Compression = LZW
+      AppendTagLE(Len, 262, 3, 1, 2);
+      AppendTagLE(Len, 273, 4, 1, OffPix);
+      AppendTagLE(Len, 277, 3, 1, 3);
+      AppendTagLE(Len, 279, 4, 1, 16);
+      AppendU32LE(Len, 0);
+      AppendU16LE(Len, 8); AppendU16LE(Len, 8); AppendU16LE(Len, 8);
+      // Simple LZW stream header (clear=256, some codes, EOI=257)
+      AppendByte(Len, $80); AppendByte(Len, $00); AppendByte(Len, $40); AppendByte(Len, $80);
+      Len := OffPix + 16;
+    end;
+  else
+    begin
+      // Standard TIFF (42) with SampleFormat=3 (IEEEFloat) + 32bpp + Palette + ColorMap
+      AppendAscii(Len, 'II'); AppendU16LE(Len, 42); AppendU32LE(Len, 8);
+      AppendU16LE(Len, 9);
+      OffCmap := 8 + 2 + 9 * 12 + 4; // 122
+      OffPix := OffCmap + 12;        // 134
+      AppendTagLE(Len, 256, 4, 1, 1);        // Width = 1
+      AppendTagLE(Len, 257, 4, 1, 1);        // Height = 1
+      AppendTagLE(Len, 258, 3, 1, 32);       // BitsPerSample = 32
+      AppendTagLE(Len, 259, 3, 1, 1);        // Compression = none
+      AppendTagLE(Len, 262, 3, 1, 3);        // Photometric = Palette
+      AppendTagLE(Len, 273, 4, 1, OffPix);   // StripOffsets
+      AppendTagLE(Len, 279, 4, 1, 4);        // StripByteCounts = 4
+      AppendTagLE(Len, 320, 3, 3, OffCmap);  // ColorMap (3 words)
+      AppendTagLE(Len, 339, 3, 1, 3);        // SampleFormat = IEEEFloat
+      AppendU32LE(Len, 0);
+      AppendU16LE(Len, 0); AppendU16LE(Len, 0); AppendU16LE(Len, 0);
+      AppendU16LE(Len, 0); AppendU16LE(Len, 0); AppendU16LE(Len, 0);
+      Len := OffPix + 4;
+    end;
+  end;
+end;
+
+procedure SeedForReader(Idx, Variant: Integer; out Len: Integer);
 begin
   FillChar(SeedBuf, 256, 0);
   case Idx of
@@ -75,36 +280,35 @@ begin
     3:  PutStr(Len, '#?RADIANCE'#10'FORMAT=32-bit_rle_rgbe'#10#10'-Y 2 +X 4'#10#0#0#0#0#0#0#0#0);
     5:  PutBytes(Len, [0,0, 1,0, 1,0, 4,4,0,0, 1,0, 32,0, 40,0,0,0, 22,0,0,0, $28,0,0,0, 4,0,0,0, 8,0,0,0, 1,0, 32,0, 0,0,0,0, 0,0,0,0]);
     6:  PutBytes(Len, [$FF,$D8,$FF,$E0, 0,16, $4A,$46,$49,$46,0, 1,1,0, 0,1,0,1,0,0, $FF,$C0, 0,11, 8,0,2,0,4, 1,1,$11,0, $FF,$DA, 0,8, 1,1,0, 0,63,0, 0,$FF,$D9]);
-    7:  PutBytes(Len, [$0A, 5, 1, 8, 0,0,0,0, 3,0,1,0, 72,0,72,0]);
+    7:  SeedPCX(Len);
     8:  PutBytes(Len, [$89,$50,$4E,$47,$0D,$0A,$1A,$0A, 0,0,0,13, $49,$48,$44,$52, 0,0,0,4, 0,0,0,2, 8,2,0,0,0, 0,0,0,0]);
     9:  PutStr(Len, 'P6'#10'4 2'#10'255'#10'012345678901234567890123');
-    10: PutStr(Len, '8BPS'#0#1#0#0#0#0#0#0#0#3#0#0#0#2#0#0#0#4#0#8#0#3#0#0#0#0#0#0#0#0#0#0#0#0#0#0);
+    10: SeedPSD(Len);
     11: PutStr(Len, 'qoif'#0#0#0#4#0#0#0#2#4#0#0#0#0#0#0#0#0#1);
-    12: PutBytes(Len, [0,0,2, 0,0,0,0,0, 0,0,0,0, 4,0, 2,0, 24,0, 0,0,0,0,0,0,0,0]);
-    13: PutStr(Len, 'II*'#0#8#0#0#0#4#0#$00#1#4#0#1#0#0#0#4#0#0#0#$01#1#4#0#1#0#0#0#2#0#0#0#$02#1#3#0#1#0#0#0#8#0#0#0#$06#1#3#0#1#0#0#0#2#0#0#0#0#0#0#0);
+    12: PutBytes(Len, [0,0,2, 0,0,0,0,0, 0,0,0,0, 4,0, 2,0, 24,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
+    13: SeedTIFF(Variant, Len);
     14: PutStr(Len, 'RIFF'#20#0#0#0'WEBPVP8L'#8#0#0#0#$2F#3#0#0#4#0#0#0);
     15: PutStr(Len, '/* XPM */'#10'static char *x[]={'#10'"4 2 1 1",'#10'". c #000000",'#10'"....",'#10'"...."};');
     16: PutBytes(Len, [0,0,0,108, 0,0,0,7, 0,0,0,2, 0,0,0,24, 0,0,0,4, 0,0,0,2, 0,0,0,0, 0,0,0,0, 0,0,0,24, 0,0,0,24, 0,0,0,0, 0,0,0,16]);
   else
     Len := 16;
   end;
-  if Idx = 7 then Len := 128;
   if Idx = 16 then Len := 128;
 end;
 
 procedure Mutate(var Len: Integer);
 var Ops, K, Pos, V: Integer;
 begin
-  Ops := 1 + NextInt(5);
+  Ops := 1 + NextInt(4);
   for K := 1 to Ops do
   begin
-    case NextInt(6) of
+    case NextInt(7) of
       0: if Len > 0 then SeedBuf[NextInt(Len)] := Byte(NextInt(256));
       1: if Len > 4 then
          begin
            Pos := NextInt(Len);
-           case NextInt(6) of
-             0: V := 0; 1: V := 1; 2: V := $FF; 3: V := $7F; 4: V := $80; else V := $FE;
+           case NextInt(7) of
+             0: V := 0; 1: V := 1; 2: V := 8; 3: V := $FF; 4: V := $7F; 5: V := $80; else V := $FE;
            end;
            SeedBuf[Pos] := Byte(V);
          end;
@@ -127,20 +331,86 @@ begin
            Pos := NextInt(Len - 1);
            SeedBuf[Pos] := Byte($FF); SeedBuf[Pos+1] := Byte($FF);
          end;
+      6: if Len > 8 then
+         begin
+           // Small interesting integers (1..64) for lengths/counts/offsets
+           Pos := NextInt(Len);
+           SeedBuf[Pos] := Byte(1 + NextInt(64));
+         end;
     end;
   end;
   if Len < 0 then Len := 0;
   if Len > 512 then Len := 512;
 end;
 
+function IsStringExtraKey(const K: string): Boolean;
+begin
+  Result :=
+    (K = 'TiffImageDescription') or (K = 'TiffArtist') or (K = 'TiffCopyright') or
+    (K = 'TiffSoftware') or (K = 'TiffMake') or (K = 'TiffModel') or
+    (K = 'TiffDateTime') or (K = 'TiffDocumentName');
+end;
+
+procedure SaveHit(const OutDir, Tag: string; Len: Integer);
+var
+  FS: TFileStream;
+  SavePath: string;
+begin
+  SavePath := IncludeTrailingPathDelimiter(OutDir) + Tag + '_' + IntToStr(CurIter) + '.bin';
+  FS := TFileStream.Create(SavePath, fmCreate);
+  try
+    if Len > 0 then FS.WriteBuffer(SeedBuf[0], Len);
+  finally
+    FS.Free;
+  end;
+end;
+
+procedure CheckOracles(Img: TFPMemoryImage; const RName, OutDir: string; Len: Integer; ElapsedMs: QWord; Seen: TStringList; var OracleHits: Integer);
+var
+  K: Integer;
+  Key, Val, Sig: string;
+begin
+  // Oracle 1: Metadata info-leak (string tag longer than the entire input buffer)
+  for K := 0 to Img.ExtraCount - 1 do
+  begin
+    Key := Img.ExtraKey[K];
+    Val := Img.ExtraValue[K];
+    if IsStringExtraKey(Key) and (Length(Val) > Len) then
+    begin
+      Sig := RName + ':ORACLE_INFO_LEAK:' + Key;
+      if Seen.IndexOf(Sig) < 0 then
+      begin
+        Seen.Add(Sig);
+        Inc(OracleHits);
+        SaveHit(OutDir, RName + '_ORACLE_INFO_LEAK_' + Key, Len);
+        WriteLn(StdErr, '!!! ORACLE [', Sig, '] iter=', CurIter, ' input_len=', Len, ' extra_len=', Length(Val));
+        Flush(StdErr);
+      end;
+    end;
+  end;
+  // Oracle 2: Latency DoS (tiny <=4KB input takes >150 ms)
+  if ElapsedMs > 150 then
+  begin
+    Sig := RName + ':ORACLE_SLOW';
+    if Seen.IndexOf(Sig) < 0 then
+    begin
+      Seen.Add(Sig);
+      Inc(OracleHits);
+      SaveHit(OutDir, RName + '_ORACLE_SLOW_' + IntToStr(ElapsedMs) + 'ms', Len);
+      WriteLn(StdErr, '!!! ORACLE [', Sig, '] iter=', CurIter, ' input_len=', Len, ' ms=', ElapsedMs);
+      Flush(StdErr);
+    end;
+  end;
+end;
+
 var
   TargetIdx, Iters, Len: Integer;
   R: TFPCustomImageReader;
-  RName, OutDir, Sig, SavePath: string;
+  RName, OutDir, Sig: string;
   Img: TFPMemoryImage;
   MS: TMemoryStream;
-  FS: TFileStream;
-  ExcTotal, BugHits: Integer;
+  ExcTotal, BugHits, OracleHits: Integer;
+  T0, Dt: QWord;
   Seen: TStringList;
 begin
   TargetIdx := StrToIntDef(ParamStr(1), -1);
@@ -153,24 +423,33 @@ begin
   Seen := TStringList.Create;
   Seen.Sorted := True;
   Seen.Duplicates := dupIgnore;
-  ExcTotal := 0; BugHits := 0;
+  ExcTotal := 0; BugHits := 0; OracleHits := 0;
   MakeReader(TargetIdx, R, RName);
   if R = nil then Halt(2);
   try
     for CurIter := 1 to Iters do
     begin
-      SeedForReader(TargetIdx, Len);
-      if CurIter > 1 then Mutate(Len);
-      if CurIter mod 3 = 0 then Mutate(Len);
+      SeedForReader(TargetIdx, CurIter, Len);
+      if CurIter > 4 then Mutate(Len);
+      if (CurIter > 4) and (CurIter mod 3 = 0) then Mutate(Len);
       MS := TMemoryStream.Create;
       Img := TFPMemoryImage.Create(0, 0);
       try
         if Len > 0 then MS.WriteBuffer(SeedBuf[0], Len);
         MS.Position := 0;
+        T0 := GetTickCount64;
         try
           Img.LoadFromStream(MS, R);
+          Dt := GetTickCount64 - T0;
+          CheckOracles(Img, RName, OutDir, Len, Dt, Seen, OracleHits);
         except
-          on E: FPImageException do Inc(ExcTotal);
+          on E: FPImageException do
+          begin
+            Inc(ExcTotal);
+            Dt := GetTickCount64 - T0;
+            if Dt > 150 then
+              CheckOracles(Img, RName, OutDir, Len, Dt, Seen, OracleHits);
+          end;
           on E: EReadError do Inc(ExcTotal);
           on E: EStreamError do Inc(ExcTotal);
           on E: Exception do
@@ -180,10 +459,8 @@ begin
             begin
               Seen.Add(Sig);
               Inc(BugHits);
-              SavePath := IncludeTrailingPathDelimiter(OutDir) + RName + '_' + E.ClassName + '_' + IntToStr(CurIter) + '.bin';
-              FS := TFileStream.Create(SavePath, fmCreate);
-              try if Len > 0 then FS.WriteBuffer(SeedBuf[0], Len); finally FS.Free; end;
-              WriteLn(StdErr, '!!! HIT [', Sig, '] iter=', CurIter, ' len=', Len, ' saved=', SavePath);
+              SaveHit(OutDir, RName + '_' + E.ClassName, Len);
+              WriteLn(StdErr, '!!! HIT [', Sig, '] iter=', CurIter, ' len=', Len);
               DumpExceptionBackTrace(StdErr);
               Flush(StdErr);
             end;
@@ -200,5 +477,5 @@ begin
   finally
     R.Free; Seen.Free;
   end;
-  WriteLn(StdErr, '[DONE] ', RName, ' iters=', Iters, ' expected_exc=', ExcTotal, ' bug_hits=', BugHits);
+  WriteLn(StdErr, '[DONE] ', RName, ' iters=', Iters, ' expected_exc=', ExcTotal, ' bug_hits=', BugHits, ' oracle_hits=', OracleHits);
 end.

@@ -1,0 +1,98 @@
+name: Upstream FPC main Fuzz (Pure Pascal cmem + Valgrind + heaptrc)
+
+on:
+  push:
+    paths:
+      - 'src/fpc_criot/fuzz_fcl_image_criot.lpr'
+      - '.github/workflows/upstream-verify-fpc-criot-valgrind.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  criot-and-valgrind:
+    name: FPC main fcl-image (-gh + cmem/Valgrind)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bootstrap FPC and Valgrind
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+            fp-compiler fp-units-rtl fp-units-fcl fp-utils valgrind libc6-dev
+          fpc -iV
+          valgrind --version
+
+      - name: Clone and build FPC main
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/fpc/source.git /tmp/fpc-main
+          FPC_MAIN_SHA="$(git -C /tmp/fpc-main rev-parse HEAD)"
+          echo "FPC_MAIN_SHA=${FPC_MAIN_SHA}" | tee -a "$GITHUB_ENV"
+          echo "=== FPC main ${FPC_MAIN_SHA} ==="
+          make -C /tmp/fpc-main -j"$(nproc)" all PP="$(command -v fpc)"
+          make -C /tmp/fpc-main install INSTALL_PREFIX=/tmp/fpc-inst PP=/tmp/fpc-main/compiler/ppcx64
+          ln -sf /tmp/fpc-inst/lib/fpc/*/ppcx64 /tmp/fpc-inst/bin/ppcx64
+          FPC_NEW_VER="$(/tmp/fpc-inst/bin/ppcx64 -iV)"
+          echo "FPC_NEW_VER=${FPC_NEW_VER}" | tee -a "$GITHUB_ENV"
+          /tmp/fpc-inst/bin/fpcmkcfg -d basepath=/tmp/fpc-inst/lib/fpc/"${FPC_NEW_VER}" -o /tmp/fpc-inst/fpc.cfg
+
+      - name: Compile and run -gh -Criot -gl mode (ICO/PCX/PSD/TGA/TIFF)
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          mkdir -p /tmp/out_gh /tmp/hits_gh
+
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/out_gh -o/tmp/fuzz_criot_gh \
+            src/fpc_criot/fuzz_fcl_image_criot.lpr
+
+          for IDX in 5 7 10 12 13; do
+            echo "=== [-gh] Reader ${IDX} (FPC main ${FPC_MAIN_SHA}) ==="
+            set +e
+            bash -c "ulimit -v 1500000; timeout 20 /tmp/fuzz_criot_gh ${IDX} 15000 /tmp/hits_gh 1337" 2>&1 | head -n 60
+            echo "GH_READER_${IDX}_RC=${PIPESTATUS[0]}"
+            set -e
+          done
+
+      - name: Compile -dUSE_CMEM and run under Valgrind Memcheck
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          mkdir -p /tmp/out_cmem /tmp/hits_vg /tmp/vg_logs
+
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -dUSE_CMEM -Criot -gl -FU/tmp/out_cmem -o/tmp/fuzz_criot_cmem \
+            src/fpc_criot/fuzz_fcl_image_criot.lpr
+
+          # Run focused Valgrind Memcheck passes (catches silent OOB reads, uninit reads, bad free)
+          for SPEC in "7:800" "10:800" "12:800" "13:1200" "5:600"; do
+            IDX="${SPEC%%:*}"
+            ITERS="${SPEC##*:}"
+            echo "=== [Valgrind] Reader ${IDX} iters=${ITERS} (FPC main ${FPC_MAIN_SHA}) ==="
+            set +e
+            timeout 60 valgrind --tool=memcheck --track-origins=yes --num-callers=16 \
+              --max-stackframe=2097152 --leak-check=summary \
+              --log-file="/tmp/vg_logs/reader_${IDX}.log" \
+              /tmp/fuzz_criot_cmem "${IDX}" "${ITERS}" /tmp/hits_vg 1337 2>&1 | head -n 40
+            echo "VG_READER_${IDX}_RC=${PIPESTATUS[0]}"
+            set -e
+            echo "--- Valgrind summary/findings for Reader ${IDX} ---"
+            grep -E "Invalid (read|write|free)|Uninitialised|Conditional jump|ERROR SUMMARY|definitely lost|in block of size|Address 0x|by 0x|at 0x|fpread" "/tmp/vg_logs/reader_${IDX}.log" | head -n 80 || true
+          done
+
+      - name: Upload Valgrind logs and hit samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fpc-criot-valgrind-evidence
+          path: |
+            /tmp/vg_logs/
+            /tmp/hits_gh/
+            /tmp/hits_vg/
+          if-no-files-found: ignore
