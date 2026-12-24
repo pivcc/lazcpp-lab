@@ -1,0 +1,193 @@
+name: Upstream FPC main Verification (5 fcl-image Bugs)
+
+on:
+  push:
+    paths:
+      - 'upstream-repros/fpc-tiff-palette-uninit/**'
+      - 'upstream-repros/fpc-tiff-entry-string-leak/**'
+      - 'upstream-repros/fpc-pcx-bytesperline-oob/**'
+      - 'upstream-repros/fpc-bigtiff-readvalues-overflow/**'
+      - 'upstream-repros/fpc-psd-alloc-preflight/**'
+      - '.github/workflows/upstream-verify-fpc-5-fcl-image.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-fpc-5:
+    name: FPC main 5 fcl-image bugs (BEFORE + AFTER)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bootstrap FPC and build tools
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends fp-compiler fp-units-rtl fp-units-fcl fp-utils
+          fpc -iV
+
+      - name: Clone and build FPC main (BEFORE)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/fpc/source.git /tmp/fpc-main
+          FPC_MAIN_SHA="$(git -C /tmp/fpc-main rev-parse HEAD)"
+          echo "FPC_MAIN_SHA=${FPC_MAIN_SHA}" | tee -a "$GITHUB_ENV"
+          echo "BOOTSTRAP_FPC=$(fpc -iV)" | tee -a "$GITHUB_ENV"
+          echo "=== FPC main ${FPC_MAIN_SHA} | bootstrap $(fpc -iV) ==="
+          make -C /tmp/fpc-main -j"$(nproc)" all PP="$(command -v fpc)"
+          make -C /tmp/fpc-main install INSTALL_PREFIX=/tmp/fpc-inst PP=/tmp/fpc-main/compiler/ppcx64
+          ln -sf /tmp/fpc-inst/lib/fpc/*/ppcx64 /tmp/fpc-inst/bin/ppcx64
+          FPC_NEW_VER="$(/tmp/fpc-inst/bin/ppcx64 -iV)"
+          echo "FPC_NEW_VER=${FPC_NEW_VER}" | tee -a "$GITHUB_ENV"
+          /tmp/fpc-inst/bin/fpcmkcfg -d basepath=/tmp/fpc-inst/lib/fpc/"${FPC_NEW_VER}" -o /tmp/fpc-inst/fpc.cfg
+          echo "Built FPC main ${FPC_NEW_VER} (${FPC_MAIN_SHA})"
+
+      - name: Run BEFORE reproducers and live fuzzer smoke on stock FPC main
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          mkdir -p /tmp/repro_out /tmp/fuzz_hits
+
+          for entry in \
+            "fpc-tiff-palette-uninit:repro_tiff_palette_uninit" \
+            "fpc-tiff-entry-string-leak:repro_tiff_entry_string_leak" \
+            "fpc-pcx-bytesperline-oob:repro_pcx_bytesperline_oob" \
+            "fpc-bigtiff-readvalues-overflow:repro_bigtiff_readvalues_overflow" \
+            "fpc-psd-alloc-preflight:repro_psd_alloc_preflight"; do
+            dir="${entry%%:*}"; bin="${entry##*:}"
+            "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_out -o"/tmp/repro_out/$bin" "upstream-repros/$dir/$bin.lpr"
+          done
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -dUSE_CMEM -gl -FU/tmp/repro_out -o/tmp/repro_out/repro_tiff_palette_uninit_cmem \
+            upstream-repros/fpc-tiff-palette-uninit/repro_tiff_palette_uninit.lpr
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_out -o/tmp/repro_out/fuzz_fcl_image_criot \
+            src/fpc_criot/fuzz_fcl_image_criot.lpr
+
+          echo "=== BEFORE 1: TIFF PaletteValues uninit (-gh) ==="
+          set +e
+          OUT_1="$(timeout 10 /tmp/repro_out/repro_tiff_palette_uninit 2>&1)"
+          RC_1=$?
+          set -e
+          echo "$OUT_1"
+          echo "BEFORE_1_GH_RC=$RC_1"
+          grep -q 'Runtime error 204' <<< "$OUT_1"
+
+          echo "=== BEFORE 1b: TIFF PaletteValues uninit (cmem) ==="
+          set +e
+          OUT_1C="$(timeout 10 /tmp/repro_out/repro_tiff_palette_uninit_cmem 2>&1)"
+          RC_1C=$?
+          set -e
+          echo "$OUT_1C"
+          echo "BEFORE_1_CMEM_RC=$RC_1C"
+          test "$RC_1C" -ne 0
+
+          echo "=== BEFORE 2: TIFF ReadEntryString uninit heap leak ==="
+          OUT_2="$(timeout 10 /tmp/repro_out/repro_tiff_entry_string_leak 2>&1)"
+          echo "$OUT_2"
+          grep -q 'TiffImageDescription len=65534' <<< "$OUT_2"
+
+          echo "=== BEFORE 3: PCX BytesPerLine OOB read (EAccessViolation) ==="
+          OUT_3="$(timeout 10 /tmp/repro_out/repro_pcx_bytesperline_oob 2>&1)"
+          echo "$OUT_3"
+          grep -q 'EAccessViolation' <<< "$OUT_3"
+
+          echo "=== BEFORE 4: BigTIFF ReadValues 64-bit count wrap -> ERangeError ==="
+          OUT_4="$(timeout 10 /tmp/repro_out/repro_bigtiff_readvalues_overflow 2>&1)"
+          echo "$OUT_4"
+          grep -q 'ERangeError' <<< "$OUT_4"
+
+          echo "=== BEFORE 5: PSD 81B / 1.477 GB pre-validation alloc ==="
+          OUT_5="$(timeout 20 /tmp/repro_out/repro_psd_alloc_preflight 2>&1)"
+          echo "$OUT_5"
+          grep -q '1477' <<< "$OUT_5"
+
+          echo "=== Live lazcpp-lab fuzzer smoke (stock FPC main) ==="
+          for SPEC in "7:500:-1" "10:700:-1" "13:100:0" "13:300:1" "13:10:3"; do
+            IFS=':' read -r IDX ITERS VARIANT <<< "$SPEC"
+            echo "--- fuzz reader=${IDX} iters=${ITERS} variant=${VARIANT} ---"
+            set +e
+            bash -c "ulimit -v 1500000; timeout 15 /tmp/repro_out/fuzz_fcl_image_criot ${IDX} ${ITERS} /tmp/fuzz_hits 1337 ${VARIANT}" 2>&1 | head -n 25
+            echo "FUZZ_${IDX}_V${VARIANT}_RC=${PIPESTATUS[0]}"
+            set -e
+          done
+
+      - name: Apply all 5 patches to FPC main and verify AFTER
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          FCL_IMG="/tmp/fpc-main/packages/fcl-image"
+          UNIT_DST="/tmp/fpc-inst/lib/fpc/${FPC_NEW_VER}/units/x86_64-linux/fcl-image"
+
+          for p in \
+            "fpc-tiff-palette-uninit/fpc-fpreadtiff-palette-uninit.patch" \
+            "fpc-tiff-entry-string-leak/fpc-fpreadtiff-entry-string-leak.patch" \
+            "fpc-pcx-bytesperline-oob/fpc-fpreadpcx-bytesperline-oob.patch" \
+            "fpc-bigtiff-readvalues-overflow/fpc-fpreadtiff-readvalues-overflow.patch" \
+            "fpc-psd-alloc-preflight/fpc-fpreadpsd-alloc-preflight.patch"; do
+            (cd /tmp/fpc-main && patch -p1 < "$GITHUB_WORKSPACE/upstream-repros/$p")
+          done
+
+          for u in fpreadtiff.pas fpreadpcx.pas fpreadpsd.pas; do
+            "$PPC" -n @"$CFG" -Mobjfpc -Sh -O2 -gl \
+              -Fu"$FCL_IMG/src" -Fi"$FCL_IMG/src" -FU"$UNIT_DST" \
+              "$FCL_IMG/src/$u"
+          done
+
+          mkdir -p /tmp/repro_after
+          for entry in \
+            "fpc-tiff-palette-uninit:repro_tiff_palette_uninit" \
+            "fpc-tiff-entry-string-leak:repro_tiff_entry_string_leak" \
+            "fpc-pcx-bytesperline-oob:repro_pcx_bytesperline_oob" \
+            "fpc-bigtiff-readvalues-overflow:repro_bigtiff_readvalues_overflow" \
+            "fpc-psd-alloc-preflight:repro_psd_alloc_preflight"; do
+            dir="${entry%%:*}"; bin="${entry##*:}"
+            "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_after -o"/tmp/repro_after/$bin" "upstream-repros/$dir/$bin.lpr"
+          done
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -dUSE_CMEM -gl -FU/tmp/repro_after -o/tmp/repro_after/repro_tiff_palette_uninit_cmem \
+            upstream-repros/fpc-tiff-palette-uninit/repro_tiff_palette_uninit.lpr
+
+          echo "=== AFTER 1: TIFF PaletteValues uninit (-gh + cmem) ==="
+          A1="$(timeout 10 /tmp/repro_after/repro_tiff_palette_uninit 2>&1)"
+          echo "$A1"
+          grep -q 'BAD: EXC FPImageException: number of StripOffsets is wrong' <<< "$A1"
+          grep -q 'GOOD: OK 1x1' <<< "$A1"
+          grep -q '0 unfreed memory blocks' <<< "$A1"
+          A1C="$(timeout 10 /tmp/repro_after/repro_tiff_palette_uninit_cmem 2>&1)"
+          echo "$A1C"
+          grep -q 'GOOD: OK 1x1' <<< "$A1C"
+
+          echo "=== AFTER 2: TIFF ReadEntryString uninit heap leak ==="
+          A2="$(timeout 10 /tmp/repro_after/repro_tiff_entry_string_leak 2>&1)"
+          echo "$A2"
+          grep -q 'BAD: EXC FPImageException: Unexpected end of stream' <<< "$A2"
+          grep -q 'TiffImageDescription len=6' <<< "$A2"
+          grep -q '0 unfreed memory blocks' <<< "$A2"
+
+          echo "=== AFTER 3: PCX BytesPerLine OOB read ==="
+          A3="$(timeout 10 /tmp/repro_after/repro_pcx_bytesperline_oob 2>&1)"
+          echo "$A3"
+          grep -q 'BAD: EXC FPImageException: PCX BytesPerLine smaller than image width' <<< "$A3"
+          grep -q 'GOOD: OK 4x2' <<< "$A3"
+          grep -q '0 unfreed memory blocks' <<< "$A3"
+
+          echo "=== AFTER 4: BigTIFF ReadValues overflow ==="
+          A4="$(timeout 10 /tmp/repro_after/repro_bigtiff_readvalues_overflow 2>&1)"
+          echo "$A4"
+          grep -q 'BAD: EXC FPImageException: EntryCount overflow' <<< "$A4"
+          grep -q 'GOOD: OK 4x2' <<< "$A4"
+          grep -q '0 unfreed memory blocks' <<< "$A4"
+
+          echo "=== AFTER 5: PSD alloc preflight ==="
+          A5="$(timeout 10 /tmp/repro_after/repro_psd_alloc_preflight 2>&1)"
+          echo "$A5"
+          grep -q 'BAD: EXC FPImageException: Unknown compression type ms=' <<< "$A5"
+          grep -q 'GOOD: OK 4x2' <<< "$A5"
+          grep -q '0 unfreed memory blocks' <<< "$A5"
+          ! grep -q '1477' <<< "$A5"
+
+          echo "ALL_5_FPC_FCL_IMAGE_CHECKS=PASS"

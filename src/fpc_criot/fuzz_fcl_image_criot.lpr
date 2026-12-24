@@ -10,6 +10,7 @@ uses
 var
   SeedBuf: array[0..4095] of Byte;
   CurIter: Integer;
+  SeedVariant: Integer;
   RngState: UInt64;
 
 {$PUSH}{$Q-}{$R-}
@@ -179,18 +180,22 @@ begin
 end;
 
 procedure SeedTIFF(Variant: Integer; out Len: Integer);
-var OffDesc, OffPix, OffBps, OffCmap, OffStrips: Integer;
+var OffDesc, OffPix, OffBps, OffCmap, OffStrips, V: Integer;
 begin
   FillChar(SeedBuf, 512, 0);
   Len := 0;
-  case Variant mod 4 of
+  if SeedVariant >= 0 then
+    V := SeedVariant mod 4
+  else
+    V := Variant mod 4;
+  case V of
     0: begin
       // Standard TIFF (42) with ImageDescription (tag 270) ASCII + RGB 4x2
       AppendAscii(Len, 'II'); AppendU16LE(Len, 42); AppendU32LE(Len, 8);
-      AppendU16LE(Len, 9); // 9 tags
-      OffBps := 8 + 2 + 9 * 12 + 4; // 122
-      OffDesc := OffBps + 6;        // 128
-      OffPix := OffDesc + 12;       // 140
+      AppendU16LE(Len, 10); // 10 tags
+      OffBps := 8 + 2 + 10 * 12 + 4; // 134
+      OffDesc := OffBps + 6;         // 140
+      OffPix := OffDesc + 12;        // 152
       AppendTagLE(Len, 256, 4, 1, 4);        // ImageWidth = 4
       AppendTagLE(Len, 257, 4, 1, 2);        // ImageLength = 2
       AppendTagLE(Len, 258, 3, 3, OffBps);   // BitsPerSample = 8,8,8
@@ -199,6 +204,7 @@ begin
       AppendTagLE(Len, 270, 2, 8, OffDesc);  // ImageDescription (ASCII, 8 bytes)
       AppendTagLE(Len, 273, 4, 1, OffPix);   // StripOffsets
       AppendTagLE(Len, 277, 3, 1, 3);        // SamplesPerPixel = 3
+      AppendTagLE(Len, 278, 4, 1, 2);        // RowsPerStrip = 2
       AppendTagLE(Len, 279, 4, 1, 24);       // StripByteCounts = 24
       AppendU32LE(Len, 0);                   // next IFD = 0
       AppendU16LE(Len, 8); AppendU16LE(Len, 8); AppendU16LE(Len, 8);
@@ -419,6 +425,7 @@ begin
   if OutDir = '' then OutDir := '/home/pivlinux/hunt_lab/hits';
   ForceDirectories(OutDir);
   {$PUSH}{$Q-}{$R-}RngState := UInt64(StrToInt64Def(ParamStr(4), 1337)) * 2685821657736338717 + 1;{$POP}
+  SeedVariant := StrToIntDef(ParamStr(5), -1);
 
   Seen := TStringList.Create;
   Seen.Sorted := True;

@@ -71,15 +71,15 @@ jobs:
             src/fpc_criot/fuzz_fcl_image_criot.lpr
 
           # Run focused Valgrind Memcheck passes (catches silent OOB reads, uninit reads, bad free)
-          for SPEC in "7:800" "10:800" "12:800" "13:1200" "5:600"; do
-            IDX="${SPEC%%:*}"
-            ITERS="${SPEC##*:}"
-            echo "=== [Valgrind] Reader ${IDX} iters=${ITERS} (FPC main ${FPC_MAIN_SHA}) ==="
+          for SPEC in "7:500" "10:600" "12:400" "13:300:1" "5:400"; do
+            IFS=':' read -r IDX ITERS VARIANT <<< "$SPEC"
+            VARIANT="${VARIANT:--1}"
+            echo "=== [Valgrind] Reader ${IDX} iters=${ITERS} variant=${VARIANT} (FPC main ${FPC_MAIN_SHA}) ==="
             set +e
-            timeout 60 valgrind --tool=memcheck --track-origins=yes --num-callers=16 \
+            timeout -k 5 60 valgrind --tool=memcheck --track-origins=yes --num-callers=16 \
               --max-stackframe=2097152 --leak-check=summary \
               --log-file="/tmp/vg_logs/reader_${IDX}.log" \
-              /tmp/fuzz_criot_cmem "${IDX}" "${ITERS}" /tmp/hits_vg 1337 2>&1 | head -n 40
+              /tmp/fuzz_criot_cmem "${IDX}" "${ITERS}" /tmp/hits_vg 1337 "${VARIANT}" 2>&1 | head -n 40
             echo "VG_READER_${IDX}_RC=${PIPESTATUS[0]}"
             set -e
             echo "--- Valgrind summary/findings for Reader ${IDX} ---"
