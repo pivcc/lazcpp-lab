@@ -1,0 +1,116 @@
+name: Upstream FPC main Verification (FPReadHDR Pre-Allocation DoS)
+
+on:
+  push:
+    paths:
+      - 'upstream-repros/fpc-hdr-prealloc/**'
+      - '.github/workflows/upstream-verify-fpc-hdr-prealloc.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-fpc-hdr-prealloc:
+    name: FPC main FPReadHDR pre-allocation DoS (BEFORE + AFTER)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bootstrap FPC
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+            fp-compiler fp-units-rtl fp-units-fcl fp-utils
+          fpc -iV
+
+      - name: Clone and build FPC main (BEFORE)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/fpc/source.git /tmp/fpc-main
+          FPC_MAIN_SHA="$(git -C /tmp/fpc-main rev-parse HEAD)"
+          echo "FPC_MAIN_SHA=${FPC_MAIN_SHA}" | tee -a "$GITHUB_ENV"
+          echo "=== FPC main ${FPC_MAIN_SHA} | bootstrap $(fpc -iV) ==="
+          make -C /tmp/fpc-main -j"$(nproc)" all PP="$(command -v fpc)"
+          make -C /tmp/fpc-main install INSTALL_PREFIX=/tmp/fpc-inst PP=/tmp/fpc-main/compiler/ppcx64
+          ln -sf /tmp/fpc-inst/lib/fpc/*/ppcx64 /tmp/fpc-inst/bin/ppcx64
+          FPC_NEW_VER="$(/tmp/fpc-inst/bin/ppcx64 -iV)"
+          echo "FPC_NEW_VER=${FPC_NEW_VER}" | tee -a "$GITHUB_ENV"
+          /tmp/fpc-inst/bin/fpcmkcfg -d basepath=/tmp/fpc-inst/lib/fpc/"${FPC_NEW_VER}" -o /tmp/fpc-inst/fpc.cfg
+
+      - name: Run BEFORE reproducer and live fuzzer smoke on stock FPC main
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          mkdir -p /tmp/repro_out /tmp/fuzz_hits_before
+
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_out \
+            -o/tmp/repro_out/repro_hdr_prealloc \
+            upstream-repros/fpc-hdr-prealloc/repro_hdr_prealloc.lpr
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_out \
+            -o/tmp/repro_out/fuzz_fcl_image_criot \
+            src/fpc_criot/fuzz_fcl_image_criot.lpr
+
+          echo "=== BEFORE: repro_hdr_prealloc ==="
+          BEFORE_OUT="$(timeout 30 /tmp/repro_out/repro_hdr_prealloc 2>&1)"
+          echo "$BEFORE_OUT"
+          grep -q 'BAD_CAUGHT: EXC FPImageException: Unexpected end of HDR data' <<< "$BEFORE_OUT"
+          grep -q 'BAD_EMPTY: EXC FPImageException: Unexpected end of HDR data' <<< "$BEFORE_OUT"
+          grep -q 'BAD_SHORT_MAGIC: EXC FPImageException: Unexpected end of HDR data' <<< "$BEFORE_OUT"
+          grep -q 'GOOD: OK 2x2' <<< "$BEFORE_OUT"
+          # Confirm massive allocation (>= 500 MiB = 524,288,000 bytes) happened before EOF
+          MAX_HEAP="$(grep 'BAD_CAUGHT:' <<< "$BEFORE_OUT" | sed -n 's/.*max_heap_after=\([0-9]*\).*/\1/p')"
+          echo "BEFORE_MAX_HEAP_BAD_CAUGHT=${MAX_HEAP}"
+          test "${MAX_HEAP:-0}" -ge 524288000
+
+          echo "=== BEFORE: live fuzz_fcl_image_criot HDR (2000 iters, seed 1337) ==="
+          FUZZ_BEFORE="$(timeout 120 /tmp/repro_out/fuzz_fcl_image_criot 3 2000 /tmp/fuzz_hits_before 1337 2>&1)"
+          echo "$FUZZ_BEFORE"
+          grep -q 'HDR:ORACLE_SLOW' <<< "$FUZZ_BEFORE"
+          ls -la /tmp/fuzz_hits_before
+
+      - name: Apply patch to FPC main and verify AFTER
+        run: |
+          set -euo pipefail
+          PPC="/tmp/fpc-inst/bin/ppcx64"
+          CFG="/tmp/fpc-inst/fpc.cfg"
+          FCL_IMG="/tmp/fpc-main/packages/fcl-image"
+          UNIT_DST="/tmp/fpc-inst/lib/fpc/${FPC_NEW_VER}/units/x86_64-linux/fcl-image"
+
+          (cd /tmp/fpc-main && patch -p1 < "$GITHUB_WORKSPACE/upstream-repros/fpc-hdr-prealloc/fpc-fpreadhdr-prealloc.patch")
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -O2 -gl \
+            -Fu"$FCL_IMG/src" -Fi"$FCL_IMG/src" -FU"$UNIT_DST" \
+            "$FCL_IMG/src/fpreadhdr.pas"
+
+          mkdir -p /tmp/repro_after /tmp/fuzz_hits_after
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_after \
+            -o/tmp/repro_after/repro_hdr_prealloc \
+            upstream-repros/fpc-hdr-prealloc/repro_hdr_prealloc.lpr
+          "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/repro_after \
+            -o/tmp/repro_after/fuzz_fcl_image_criot \
+            src/fpc_criot/fuzz_fcl_image_criot.lpr
+
+          echo "=== AFTER: repro_hdr_prealloc ==="
+          AFTER_OUT="$(timeout 30 /tmp/repro_after/repro_hdr_prealloc 2>&1)"
+          echo "$AFTER_OUT"
+          grep -q 'BAD_CAUGHT: EXC FPImageException: Unexpected end of HDR data' <<< "$AFTER_OUT"
+          grep -q 'BAD_EMPTY: EXC FPImageException: Unexpected end of HDR data' <<< "$AFTER_OUT"
+          grep -q 'BAD_SHORT_MAGIC: EXC FPImageException: Unexpected end of HDR data' <<< "$AFTER_OUT"
+          grep -q 'GOOD: OK 2x2' <<< "$AFTER_OUT"
+          grep -q '0 unfreed memory blocks' <<< "$AFTER_OUT"
+          AFTER_MAX_HEAP="$(grep 'BAD_SHORT_MAGIC:' <<< "$AFTER_OUT" | sed -n 's/.*max_heap_after=\([0-9]*\).*/\1/p')"
+          echo "AFTER_MAX_HEAP_BAD_SHORT_MAGIC=${AFTER_MAX_HEAP}"
+          # Reject must happen without allocating the 512 MiB image buffer
+          test "${AFTER_MAX_HEAP:-999999999}" -lt 16777216
+
+          echo "=== AFTER: live fuzz_fcl_image_criot HDR (2000 iters, seed 1337) ==="
+          FUZZ_AFTER="$(timeout 120 /tmp/repro_after/fuzz_fcl_image_criot 3 2000 /tmp/fuzz_hits_after 1337 2>&1)"
+          echo "$FUZZ_AFTER"
+          grep -q 'bug_hits=0 oracle_hits=0' <<< "$FUZZ_AFTER"
+          grep -q '0 unfreed memory blocks' <<< "$FUZZ_AFTER"
+
+          echo "ALL_HDR_PREALLOC_CHECKS=PASS"
