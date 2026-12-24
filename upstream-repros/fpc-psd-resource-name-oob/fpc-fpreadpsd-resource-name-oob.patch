@@ -1,7 +1,16 @@
 --- a/packages/fcl-image/src/fpreadpsd.pas
 +++ b/packages/fcl-image/src/fpreadpsd.pas
-@@ -344,8 +344,13 @@
-          if (signature=PSD_ResourceSectionSignature) then
+@@ -339,13 +339,19 @@
+          // Bounds check: need at least sizeof(TPSDResourceBlock) bytes for the block header
+          if pPosition + sizeof(TPSDResourceBlock) > TotalBlockSize then break;
+ 
+-         signature :=curBlock^.Types;
+-
+-         if (signature=PSD_ResourceSectionSignature) then
++         if (curBlock^.Types[0]=PSD_ResourceSectionSignature[1]) and
++            (curBlock^.Types[1]=PSD_ResourceSectionSignature[2]) and
++            (curBlock^.Types[2]=PSD_ResourceSectionSignature[3]) and
++            (curBlock^.Types[3]=PSD_ResourceSectionSignature[4]) then
           begin
             blockID :=BEtoN(Word(curBlock^.ID));
 -           blockName :=curBlock^.Name;
@@ -16,7 +25,7 @@
             curBlockData :=PPSDResourceBlockData(curBlock);
  
             Inc(Pointer(curBlockData), sizeof(TPSDResourceBlock));
-@@ -371,7 +376,11 @@
+@@ -371,7 +377,11 @@
             ReadResourceBlockData(Img, blockID, blockName, dataSize, curBlockData);
             Inc(Pointer(curBlockData), dataSize);
           end

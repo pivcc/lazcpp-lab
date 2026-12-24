@@ -135,7 +135,7 @@ jobs:
           grep -q '0 unfreed memory blocks' <<< "$A1"
           timeout 20 valgrind --tool=memcheck --num-callers=12 --log-file=/tmp/vg_logs/tga_after.log /tmp/repro_after/repro_tga_cmem
           grep -E "Invalid read|ERROR SUMMARY" /tmp/vg_logs/tga_after.log | head -n 10
-          ! grep -q 'Invalid read' /tmp/vg_logs/tga_after.log
+          if grep -q 'Invalid read' /tmp/vg_logs/tga_after.log; then echo "FAIL: TGA Invalid read remains"; exit 1; fi
 
           echo "=== AFTER 2: TIFF IEEEFloat + Palette ==="
           A2="$(timeout 10 /tmp/repro_after/repro_tiff_float_palette 2>&1)"
@@ -154,7 +154,7 @@ jobs:
           echo "=== AFTER 4: PSD ReadResourceBlocks (Valgrind) ==="
           timeout 20 valgrind --tool=memcheck --num-callers=12 --log-file=/tmp/vg_logs/psd_after.log /tmp/repro_after/repro_psd_cmem
           grep -E "Invalid read|ERROR SUMMARY" /tmp/vg_logs/psd_after.log | head -n 10
-          ! grep -q 'Invalid read' /tmp/vg_logs/psd_after.log
+          if grep -q 'Invalid read' /tmp/vg_logs/psd_after.log; then echo "FAIL: PSD Invalid read remains"; exit 1; fi
 
           echo "ALL_4_MORE_FPC_CHECKS=PASS"
 
