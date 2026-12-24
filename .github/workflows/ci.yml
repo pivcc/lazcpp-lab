@@ -16,7 +16,7 @@ on:
     inputs:
       lazcpp_tag:
         description: "lazcpp GitHub Release tag to test against"
-        default: "v1.6.0"
+        default: "v1.6.1"
         required: false
       cycles:
         description: "Soak / theme toggle cycle count"
@@ -38,7 +38,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  DEFAULT_LAZCPP_TAG: v1.6.0
+  DEFAULT_LAZCPP_TAG: v1.6.1
   ABI_BASELINE_TAG: v1.1.0
 
 jobs:
