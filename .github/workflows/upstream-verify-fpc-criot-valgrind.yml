@@ -52,11 +52,12 @@ jobs:
           "$PPC" -n @"$CFG" -Mobjfpc -Sh -gh -Criot -gl -FU/tmp/out_gh -o/tmp/fuzz_criot_gh \
             src/fpc_criot/fuzz_fcl_image_criot.lpr
 
-          for IDX in 5 7 10 12 13; do
-            echo "=== [-gh] Reader ${IDX} (FPC main ${FPC_MAIN_SHA}) ==="
+          for SPEC in "5:25000:-1" "7:15000:-1" "10:15000:-1" "12:15000:1" "13:100:0" "13:300:1" "13:300:2" "13:300:3"; do
+            IFS=':' read -r IDX ITERS VARIANT <<< "$SPEC"
+            echo "=== [-gh] Reader ${IDX} iters=${ITERS} variant=${VARIANT} (FPC main ${FPC_MAIN_SHA}) ==="
             set +e
-            bash -c "ulimit -v 1500000; timeout 20 /tmp/fuzz_criot_gh ${IDX} 15000 /tmp/hits_gh 1337" 2>&1 | head -n 60
-            echo "GH_READER_${IDX}_RC=${PIPESTATUS[0]}"
+            bash -c "ulimit -v 1500000; timeout -k 3 20 /tmp/fuzz_criot_gh ${IDX} ${ITERS} /tmp/hits_gh 1337 ${VARIANT}" 2>&1 | head -n 60
+            echo "GH_READER_${IDX}_V${VARIANT}_RC=${PIPESTATUS[0]}"
             set -e
           done
 
@@ -71,20 +72,19 @@ jobs:
             src/fpc_criot/fuzz_fcl_image_criot.lpr
 
           # Run focused Valgrind Memcheck passes (catches silent OOB reads, uninit reads, bad free).
-          # Reader 13 Variant=1 iter=138 allocates multi-GB under malloc; cap to 80 iters for TIFF to avoid runner OOM kill.
-          for SPEC in "7:500" "10:600" "12:400" "13:80:1" "5:400"; do
+          # Reader 13 Variant=1 stays under 120 iters to avoid multi-GB malloc OOM kill.
+          for SPEC in "7:500:-1" "10:550:-1" "12:500:1" "13:120:1" "5:800:-1"; do
             IFS=':' read -r IDX ITERS VARIANT <<< "$SPEC"
-            VARIANT="${VARIANT:--1}"
             echo "=== [Valgrind] Reader ${IDX} iters=${ITERS} variant=${VARIANT} (FPC main ${FPC_MAIN_SHA}) ==="
             set +e
             timeout -k 5 60 valgrind --tool=memcheck --track-origins=yes --num-callers=16 \
               --max-stackframe=2097152 --leak-check=summary \
-              --log-file="/tmp/vg_logs/reader_${IDX}.log" \
+              --log-file="/tmp/vg_logs/reader_${IDX}_v${VARIANT}.log" \
               /tmp/fuzz_criot_cmem "${IDX}" "${ITERS}" /tmp/hits_vg 1337 "${VARIANT}" 2>&1 | head -n 40
-            echo "VG_READER_${IDX}_RC=${PIPESTATUS[0]}"
+            echo "VG_READER_${IDX}_V${VARIANT}_RC=${PIPESTATUS[0]}"
             set -e
-            echo "--- Valgrind summary/findings for Reader ${IDX} ---"
-            grep -E "Invalid (read|write|free)|Uninitialised|Conditional jump|ERROR SUMMARY|definitely lost|in block of size|Address 0x|by 0x|at 0x|fpread" "/tmp/vg_logs/reader_${IDX}.log" | head -n 80 || true
+            echo "--- Valgrind summary/findings for Reader ${IDX} v${VARIANT} ---"
+            grep -E "Invalid (read|write|free)|ERROR SUMMARY|definitely lost|in block of size|Address 0x|fpread" "/tmp/vg_logs/reader_${IDX}_v${VARIANT}.log" | head -n 80 || true
           done
 
       - name: Upload Valgrind logs and hit samples

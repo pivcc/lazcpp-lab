@@ -212,32 +212,34 @@ begin
       Len := OffPix + 24;
     end;
     1: begin
-      // Valid BigTIFF (43) with StripOffsets as LONG[2] + StripByteCounts LONG[2]
+      // Valid BigTIFF (43) with StripOffsets & StripByteCounts as LONG[2]
       AppendAscii(Len, 'II'); AppendU16LE(Len, 43); AppendU16LE(Len, 8); AppendU16LE(Len, 0);
       AppendU64LE(Len, 16); // first IFD offset
-      AppendU64LE(Len, 8);  // 8 tags
-      OffBps := 16 + 8 + 8 * 20 + 8; // 192
-      OffStrips := OffBps + 8;       // 200
-      OffPix := OffStrips + 8;       // 208
-      AppendBigTagLE(Len, 256, 4, 1, 4);        // Width = 4
-      AppendBigTagLE(Len, 257, 4, 1, 2);        // Height = 2
-      AppendBigTagLE(Len, 258, 3, 3, OffBps);   // BitsPerSample = 8,8,8
-      AppendBigTagLE(Len, 259, 3, 1, 1);        // Compression = none
-      AppendBigTagLE(Len, 262, 3, 1, 2);        // Photometric = RGB
-      AppendBigTagLE(Len, 273, 4, 2, OffStrips);// StripOffsets LONG[2]
-      AppendBigTagLE(Len, 277, 3, 1, 3);        // SamplesPerPixel = 3
-      AppendBigTagLE(Len, 278, 4, 1, 1);        // RowsPerStrip = 1
-      AppendU64LE(Len, 0);                      // next IFD = 0
+      AppendU64LE(Len, 9);  // 9 tags
+      OffBps := 16 + 8 + 9 * 20 + 8; // 212
+      OffStrips := OffBps + 8;       // 220
+      OffPix := OffStrips + 16;      // 236
+      AppendBigTagLE(Len, 256, 4, 1, 4);            // Width = 4
+      AppendBigTagLE(Len, 257, 4, 1, 2);            // Height = 2
+      AppendBigTagLE(Len, 258, 3, 3, OffBps);       // BitsPerSample = 8,8,8
+      AppendBigTagLE(Len, 259, 3, 1, 1);            // Compression = none
+      AppendBigTagLE(Len, 262, 3, 1, 2);            // Photometric = RGB
+      AppendBigTagLE(Len, 273, 4, 2, OffStrips);    // StripOffsets LONG[2]
+      AppendBigTagLE(Len, 277, 3, 1, 3);            // SamplesPerPixel = 3
+      AppendBigTagLE(Len, 278, 4, 1, 1);            // RowsPerStrip = 1
+      AppendBigTagLE(Len, 279, 4, 2, OffStrips + 8);// StripByteCounts LONG[2]
+      AppendU64LE(Len, 0);                          // next IFD = 0
       AppendU16LE(Len, 8); AppendU16LE(Len, 8); AppendU16LE(Len, 8); AppendU16LE(Len, 0);
       AppendU32LE(Len, OffPix); AppendU32LE(Len, OffPix + 12);
+      AppendU32LE(Len, 12); AppendU32LE(Len, 12);
       Len := OffPix + 24;
     end;
     2: begin
       // Standard TIFF (42) with Compression=5 (LZW)
       AppendAscii(Len, 'II'); AppendU16LE(Len, 42); AppendU32LE(Len, 8);
-      AppendU16LE(Len, 8);
-      OffBps := 8 + 2 + 8 * 12 + 4; // 110
-      OffPix := OffBps + 6;         // 116
+      AppendU16LE(Len, 9);
+      OffBps := 8 + 2 + 9 * 12 + 4; // 122
+      OffPix := OffBps + 6;         // 128
       AppendTagLE(Len, 256, 4, 1, 4);
       AppendTagLE(Len, 257, 4, 1, 2);
       AppendTagLE(Len, 258, 3, 3, OffBps);
@@ -245,6 +247,7 @@ begin
       AppendTagLE(Len, 262, 3, 1, 2);
       AppendTagLE(Len, 273, 4, 1, OffPix);
       AppendTagLE(Len, 277, 3, 1, 3);
+      AppendTagLE(Len, 278, 4, 1, 2);        // RowsPerStrip = 2
       AppendTagLE(Len, 279, 4, 1, 16);
       AppendU32LE(Len, 0);
       AppendU16LE(Len, 8); AppendU16LE(Len, 8); AppendU16LE(Len, 8);
@@ -256,15 +259,17 @@ begin
     begin
       // Standard TIFF (42) with SampleFormat=3 (IEEEFloat) + 32bpp + Palette + ColorMap
       AppendAscii(Len, 'II'); AppendU16LE(Len, 42); AppendU32LE(Len, 8);
-      AppendU16LE(Len, 9);
-      OffCmap := 8 + 2 + 9 * 12 + 4; // 122
-      OffPix := OffCmap + 12;        // 134
+      AppendU16LE(Len, 11);
+      OffCmap := 8 + 2 + 11 * 12 + 4; // 146
+      OffPix := OffCmap + 12;         // 158
       AppendTagLE(Len, 256, 4, 1, 1);        // Width = 1
       AppendTagLE(Len, 257, 4, 1, 1);        // Height = 1
       AppendTagLE(Len, 258, 3, 1, 32);       // BitsPerSample = 32
       AppendTagLE(Len, 259, 3, 1, 1);        // Compression = none
       AppendTagLE(Len, 262, 3, 1, 3);        // Photometric = Palette
       AppendTagLE(Len, 273, 4, 1, OffPix);   // StripOffsets
+      AppendTagLE(Len, 277, 3, 1, 1);        // SamplesPerPixel = 1
+      AppendTagLE(Len, 278, 4, 1, 1);        // RowsPerStrip = 1
       AppendTagLE(Len, 279, 4, 1, 4);        // StripByteCounts = 4
       AppendTagLE(Len, 320, 3, 3, OffCmap);  // ColorMap (3 words)
       AppendTagLE(Len, 339, 3, 1, 3);        // SampleFormat = IEEEFloat
@@ -291,7 +296,10 @@ begin
     9:  PutStr(Len, 'P6'#10'4 2'#10'255'#10'012345678901234567890123');
     10: SeedPSD(Len);
     11: PutStr(Len, 'qoif'#0#0#0#4#0#0#0#2#4#0#0#0#0#0#0#0#0#1);
-    12: PutBytes(Len, [0,0,2, 0,0,0,0,0, 0,0,0,0, 4,0, 2,0, 24,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
+    12: if (Variant mod 2 = 0) and (SeedVariant <> 1) then
+          PutBytes(Len, [0,0,2, 0,0,0,0,0, 0,0,0,0, 4,0, 2,0, 24,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0])
+        else
+          PutBytes(Len, [0,0,2, 0,0,0,0,0, 0,0,0,0, 16,0, 1,0, 8,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
     13: SeedTIFF(Variant, Len);
     14: PutStr(Len, 'RIFF'#20#0#0#0'WEBPVP8L'#8#0#0#0#$2F#3#0#0#4#0#0#0);
     15: PutStr(Len, '/* XPM */'#10'static char *x[]={'#10'"4 2 1 1",'#10'". c #000000",'#10'"....",'#10'"...."};');
@@ -303,12 +311,17 @@ begin
 end;
 
 procedure Mutate(var Len: Integer);
+const
+  IntVals: array[0..14] of LongWord = (
+    0, 1, 2, 4, 8, 16, 255, 256, 1024, 4096, 8192, 16384, 32767, 32768, 65535
+  );
 var Ops, K, Pos, V: Integer;
+    U: LongWord;
 begin
   Ops := 1 + NextInt(4);
   for K := 1 to Ops do
   begin
-    case NextInt(7) of
+    case NextInt(8) of
       0: if Len > 0 then SeedBuf[NextInt(Len)] := Byte(NextInt(256));
       1: if Len > 4 then
          begin
@@ -342,6 +355,40 @@ begin
            // Small interesting integers (1..64) for lengths/counts/offsets
            Pos := NextInt(Len);
            SeedBuf[Pos] := Byte(1 + NextInt(64));
+         end;
+      7: if Len > 8 then
+         begin
+           // Generic 16-bit / 32-bit boundary values (LE or BE) for dimensions/counts
+           U := IntVals[NextInt(Length(IntVals))];
+           if NextInt(2) = 0 then
+           begin
+             Pos := NextInt(Len - 1);
+             if NextInt(2) = 0 then
+             begin
+               SeedBuf[Pos] := Byte(U and $FF);
+               SeedBuf[Pos+1] := Byte((U shr 8) and $FF);
+             end else
+             begin
+               SeedBuf[Pos] := Byte((U shr 8) and $FF);
+               SeedBuf[Pos+1] := Byte(U and $FF);
+             end;
+           end else
+           begin
+             Pos := NextInt(Len - 3);
+             if NextInt(2) = 0 then
+             begin
+               SeedBuf[Pos] := Byte(U and $FF);
+               SeedBuf[Pos+1] := Byte((U shr 8) and $FF);
+               SeedBuf[Pos+2] := Byte((U shr 16) and $FF);
+               SeedBuf[Pos+3] := Byte((U shr 24) and $FF);
+             end else
+             begin
+               SeedBuf[Pos] := Byte((U shr 24) and $FF);
+               SeedBuf[Pos+1] := Byte((U shr 16) and $FF);
+               SeedBuf[Pos+2] := Byte((U shr 8) and $FF);
+               SeedBuf[Pos+3] := Byte(U and $FF);
+             end;
+           end;
          end;
     end;
   end;
