@@ -310,6 +310,74 @@ begin
   if Idx = 16 then Len := 128;
 end;
 
+procedure MutateAsciiToken(var Len: Integer);
+const
+  DecVals: array[0..11] of AnsiString = (
+    '0', '1', '2', '4', '255', '4096', '65535', '1048576',
+    '16777216', '2147483647', '4294967295', '4294967296'
+  );
+var
+  Starts, Ends: array[0..31] of Integer;
+  Count, I, Pick, OldLen, NewLen, Delta: Integer;
+  Tok: AnsiString;
+begin
+  Count := 0;
+  I := 0;
+  while (I < Len) and (Count < Length(Starts)) do
+  begin
+    if (SeedBuf[I] >= Ord('0')) and (SeedBuf[I] <= Ord('9')) then
+    begin
+      Starts[Count] := I;
+      while (I < Len) and (SeedBuf[I] >= Ord('0')) and (SeedBuf[I] <= Ord('9')) do Inc(I);
+      Ends[Count] := I;
+      Inc(Count);
+    end else
+      Inc(I);
+  end;
+  if Count = 0 then Exit;
+  Pick := NextInt(Count);
+  Tok := DecVals[NextInt(Length(DecVals))];
+  OldLen := Ends[Pick] - Starts[Pick];
+  NewLen := Length(Tok);
+  Delta := NewLen - OldLen;
+  if Len + Delta > 512 then Exit;
+  if Delta <> 0 then
+    Move(SeedBuf[Ends[Pick]], SeedBuf[Ends[Pick] + Delta], Len - Ends[Pick]);
+  for I := 1 to NewLen do
+    SeedBuf[Starts[Pick] + I - 1] := Byte(Tok[I]);
+  Len := Len + Delta;
+end;
+
+procedure MutateDuplicateLine(var Len: Integer);
+var
+  Starts, Ends: array[0..31] of Integer;
+  Count, I, LineStart, Pick, LineLen, InsPos: Integer;
+begin
+  Count := 0;
+  LineStart := 0;
+  for I := 0 to Len - 1 do
+  begin
+    if SeedBuf[I] = 10 then
+    begin
+      if (I > LineStart) and (Count < Length(Starts)) then
+      begin
+        Starts[Count] := LineStart;
+        Ends[Count] := I + 1;
+        Inc(Count);
+      end;
+      LineStart := I + 1;
+    end;
+  end;
+  if Count = 0 then Exit;
+  Pick := NextInt(Count);
+  LineLen := Ends[Pick] - Starts[Pick];
+  if (LineLen <= 0) or (Len + LineLen > 512) then Exit;
+  InsPos := Ends[Pick];
+  Move(SeedBuf[InsPos], SeedBuf[InsPos + LineLen], Len - InsPos);
+  Move(SeedBuf[Starts[Pick]], SeedBuf[InsPos], LineLen);
+  Len := Len + LineLen;
+end;
+
 procedure Mutate(var Len: Integer);
 const
   IntVals: array[0..14] of LongWord = (
@@ -321,7 +389,7 @@ begin
   Ops := 1 + NextInt(4);
   for K := 1 to Ops do
   begin
-    case NextInt(8) of
+    case NextInt(10) of
       0: if Len > 0 then SeedBuf[NextInt(Len)] := Byte(NextInt(256));
       1: if Len > 4 then
          begin
@@ -390,6 +458,8 @@ begin
              end;
            end;
          end;
+      8: MutateAsciiToken(Len);
+      9: MutateDuplicateLine(Len);
     end;
   end;
   if Len < 0 then Len := 0;

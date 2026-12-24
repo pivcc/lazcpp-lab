@@ -1,0 +1,139 @@
+name: Upstream Lazarus main Verification (TLazReaderXPM Bounds & Nil Deref)
+
+on:
+  push:
+    paths:
+      - 'upstream-repros/lazarus-xpm-bounds/**'
+      - 'src/lcl_criot/fuzz_lcl_image_criot.lpr'
+      - '.github/workflows/upstream-verify-xpm-bounds.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-xpm-bounds:
+    name: Lazarus main TLazReaderXPM (BEFORE + AFTER)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FPC and build tools
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends fp-compiler fp-units-rtl fp-units-fcl fp-utils git
+          fpc -iV
+
+      - name: Clone and build Lazarus main nogui (BEFORE)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main https://gitlab.com/freepascal.org/lazarus/lazarus.git /tmp/lazarus-main
+          echo "LAZ_MAIN_SHA=$(git -C /tmp/lazarus-main rev-parse HEAD)" | tee -a "$GITHUB_ENV"
+          echo "FPC_VER=$(fpc -iV)" | tee -a "$GITHUB_ENV"
+          make -C /tmp/lazarus-main lazbuild PP="$(command -v fpc)"
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main /tmp/lazarus-main/lcl/lclbase.lpk
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=nogui /tmp/lazarus-main/lcl/interfaces/lcl.lpk
+
+      - name: Compile and run BEFORE repro + generic fuzzer smoke
+        run: |
+          set -euo pipefail
+          LAZ=/tmp/lazarus-main
+          CPU=$(fpc -iTP)
+          OS=$(fpc -iTO)
+          mkdir -p /tmp/xpm_before /tmp/xpm_hits_before
+          echo "=== Environment: Lazarus main ${LAZ_MAIN_SHA} | FPC ${FPC_VER} ==="
+
+          fpc -Mobjfpc -Sh -gh -Criot -gl -dLCL -dLCLnogui \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}/nogui" \
+            -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/components/freetype/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+            -FU/tmp/xpm_before -o/tmp/repro_xpm_before \
+            upstream-repros/lazarus-xpm-bounds/repro_xpm_bounds.lpr
+
+          fpc -Mobjfpc -Sh -gh -Criot -gl -dLCL -dLCLnogui \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}/nogui" \
+            -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/components/freetype/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+            -FU/tmp/xpm_before -o/tmp/fuzz_lcl_before \
+            src/lcl_criot/fuzz_lcl_image_criot.lpr
+
+          echo "=== BEFORE repro_xpm_bounds ==="
+          set +e
+          BEFORE_OUT="$(bash -c 'ulimit -v 1500000; timeout 15 /tmp/repro_xpm_before' 2>&1)"
+          BEFORE_RC=$?
+          set -e
+          echo "$BEFORE_OUT"
+          echo "BEFORE_RC=${BEFORE_RC}"
+          grep -q 'poc1_hang_oob: EOutOfMemory' <<< "$BEFORE_OUT" || grep -q 'column -2147483647' <<< "$BEFORE_OUT"
+          grep -q 'poc1_50m_oob: EAccessViolation' <<< "$BEFORE_OUT"
+          grep -q 'poc1_neg100_overflow: ERangeError' <<< "$BEFORE_OUT"
+          grep -q 'poc2_nil_deref: EAccessViolation' <<< "$BEFORE_OUT"
+          grep -q '4 unfreed memory blocks' <<< "$BEFORE_OUT"
+          grep -q 'valid_2x2: OK 2x2' <<< "$BEFORE_OUT"
+
+          echo "=== BEFORE generic fuzzer smoke (LZ_XPM, 300 iters) ==="
+          set +e
+          bash -c 'ulimit -v 1500000; timeout 15 /tmp/fuzz_lcl_before 0 300 /tmp/xpm_hits_before 1337' 2>&1 | head -n 30
+          echo "FUZZ_BEFORE_RC=${PIPESTATUS[0]}"
+          set -e
+
+      - name: Apply patch to Lazarus main and verify AFTER
+        run: |
+          set -euo pipefail
+          LAZ=/tmp/lazarus-main
+          CPU=$(fpc -iTP)
+          OS=$(fpc -iTO)
+
+          (cd "$LAZ" && patch -p1 < "$GITHUB_WORKSPACE/upstream-repros/lazarus-xpm-bounds/lazarus-intfgraphics-xpm-bounds.patch")
+          git -C "$LAZ" diff lcl/intfgraphics.pas
+
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main /tmp/lazarus-main/lcl/lclbase.lpk
+          /tmp/lazarus-main/lazbuild --lazarusdir=/tmp/lazarus-main --ws=nogui /tmp/lazarus-main/lcl/interfaces/lcl.lpk
+
+          mkdir -p /tmp/xpm_after /tmp/xpm_hits_after
+          fpc -Mobjfpc -Sh -gh -Criot -gl -dLCL -dLCLnogui \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}/nogui" \
+            -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/components/freetype/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+            -FU/tmp/xpm_after -o/tmp/repro_xpm_after \
+            upstream-repros/lazarus-xpm-bounds/repro_xpm_bounds.lpr
+
+          fpc -Mobjfpc -Sh -gh -Criot -gl -dLCL -dLCLnogui \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}" \
+            -Fu"$LAZ/lcl/units/${CPU}-${OS}/nogui" \
+            -Fu"$LAZ/components/lazutils/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/components/freetype/lib/${CPU}-${OS}" \
+            -Fu"$LAZ/packager/units/${CPU}-${OS}" \
+            -FU/tmp/xpm_after -o/tmp/fuzz_lcl_after \
+            src/lcl_criot/fuzz_lcl_image_criot.lpr
+
+          echo "=== AFTER repro_xpm_bounds ==="
+          AFTER_OUT="$(bash -c 'ulimit -v 1500000; timeout 15 /tmp/repro_xpm_after' 2>&1)"
+          echo "$AFTER_OUT"
+          grep -q 'poc1_hang_oob: Exception: invalid chars per pixel' <<< "$AFTER_OUT"
+          grep -q 'poc1_50m_oob: Exception: invalid chars per pixel' <<< "$AFTER_OUT"
+          grep -q 'poc1_neg100_overflow: Exception: number overflow' <<< "$AFTER_OUT"
+          grep -q 'poc2_nil_deref: Exception: invalid color count' <<< "$AFTER_OUT"
+          grep -q 'poc3_dup_key_leak: OK 1x1' <<< "$AFTER_OUT"
+          grep -q 'valid_2x2: OK 2x2' <<< "$AFTER_OUT"
+          grep -q '0 unfreed memory blocks' <<< "$AFTER_OUT"
+          if grep -qE 'EAccessViolation|ERangeError|EOutOfMemory' <<< "$AFTER_OUT"; then
+            echo "FAIL: XPM crash/overflow/OOM still present after patch"
+            exit 1
+          fi
+
+          echo "=== AFTER generic fuzzer smoke (LZ_XPM, 1000 iters) ==="
+          FUZZ_AFTER="$(bash -c 'ulimit -v 1500000; timeout 20 /tmp/fuzz_lcl_after 0 1000 /tmp/xpm_hits_after 1337' 2>&1)"
+          echo "$FUZZ_AFTER"
+          grep -q '\[DONE\] LZ_XPM iters=1000 .* bug_hits=0 slow_hits=0' <<< "$FUZZ_AFTER"
+          grep -q '0 unfreed memory blocks' <<< "$FUZZ_AFTER"
+          echo "PASS: TLazReaderXPM BEFORE reproduced & AFTER completely clean!"
