@@ -530,7 +530,7 @@ jobs:
     name: ABI v1 Backward Compat (macos-arm64)
     # Run after the main macos job so only one macos-26 arm64 runner is requested at a time.
     needs: macos
-    if: ${{ !cancelled() }}
+    if: ${{ needs.macos.result == 'success' || needs.macos.result == 'failure' }}
     runs-on: macos-26
     timeout-minutes: 20
     steps:
